@@ -1,0 +1,9 @@
+﻿node_modules
+.next
+dist
+.DS_Store
+backend/jobs
+backend/.env
+backend/__pycache__
+backend/bin
+.env.local

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Anonymous AI2</title>
+<meta name="claude:search" content="Anonymous AI turns a full video into short vertical clips. Paste a YouTube link or upload a file, watch the transcribe, find moments and cut steps, then review a grid of 9:16 clips with titles, captions and scores. Clean professional SaaS look. Similar to Viral Miner or Opus Clip, made for churches.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap">
+<style>
+:root{
+  --bg:#f6f7f9; --surface:#ffffff; --ink:#0f172a; --muted:#5b6475; --line:#e3e6ec;
+  --accent:#1d4ed8; --accent-ink:#ffffff; --soft:#e9efff; --ok:#15803d; --warn:#b45309;
+  --clip-a:#0b1230; --clip-b:#1e3a8a; --shadow:0 1px 2px rgba(15,23,42,.05),0 8px 24px rgba(15,23,42,.06);
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b1020; --surface:#121933; --ink:#e8ecf8; --muted:#97a1bd; --line:#232c4d;
+    --accent:#6c8dff; --accent-ink:#0b1020; --soft:#1b2550; --ok:#4ade80; --warn:#fbbf24;
+    --clip-a:#070b1d; --clip-b:#27408f; --shadow:none; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0b1020; --surface:#121933; --ink:#e8ecf8; --muted:#97a1bd; --line:#232c4d;
+  --accent:#6c8dff; --accent-ink:#0b1020; --soft:#1b2550; --ok:#4ade80; --warn:#fbbf24;
+  --clip-a:#070b1d; --clip-b:#27408f; --shadow:none; color-scheme:dark;
+}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+a,button,input,select{font:inherit}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1160px;margin:0 auto;padding:0 24px}
+nav{background:var(--surface);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;justify-content:space-between;height:64px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:1.05rem;letter-spacing:-.01em}
+.mark{width:28px;height:28px;border-radius:8px;background:var(--accent);display:grid;place-items:center}
+.mark svg{width:14px;height:14px;fill:var(--accent-ink)}
+.nav-r{display:flex;align-items:center;gap:22px;color:var(--muted);font-weight:600;font-size:.94rem}
+.pill{background:var(--soft);color:var(--accent);padding:4px 12px;border-radius:999px;font-size:.82rem;font-weight:700}
+
+.hero{display:grid;grid-template-columns:1.1fr .9fr;gap:56px;align-items:center;padding:64px 0 48px}
+h1{font-size:clamp(2.1rem,4.6vw,3.4rem);line-height:1.08;letter-spacing:-.035em;font-weight:800;margin:0 0 16px}
+.lead{font-size:1.08rem;color:var(--muted);max-width:50ch;margin:0 0 28px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+.in{padding:20px;max-width:580px}
+.tabs{display:inline-flex;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:3px;margin-bottom:14px}
+.tabs button{border:0;background:none;color:var(--muted);border-radius:8px;padding:7px 16px;cursor:pointer;font-weight:600;font-size:.9rem}
+.tabs button[aria-selected="true"]{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(15,23,42,.12)}
+input[type=url]{width:100%;padding:13px 14px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+input[type=url]:focus{border-color:var(--accent)}
+.drop{display:block;border:1.5px dashed var(--line);border-radius:10px;padding:20px;text-align:center;color:var(--muted);cursor:pointer;font-size:.95rem}
+.drop:hover{border-color:var(--accent);color:var(--ink)}
+.opts{display:flex;gap:14px;align-items:center;margin-top:14px;color:var(--muted);font-size:.9rem;flex-wrap:wrap}
+select{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-weight:600}
+.go{margin-left:auto;border:0;background:var(--accent);color:var(--accent-ink);font-weight:700;padding:12px 22px;border-radius:10px;cursor:pointer}
+.go:hover{filter:brightness(1.08)}
+.go:disabled{opacity:.55;cursor:wait}
+.err{color:#dc2626;font-size:.9rem;margin:10px 0 0;min-height:1.2em}
+.hidden{display:none}
+
+.prev{padding:18px;display:flex;gap:14px;justify-content:center;background:var(--soft);border-radius:20px;border:1px solid var(--line)}
+.prev .p{flex:1;max-width:150px;aspect-ratio:9/16;border-radius:12px;background:linear-gradient(170deg,var(--clip-a),var(--clip-b));color:#fff;display:flex;flex-direction:column;justify-content:flex-end;padding:10px;font-weight:700;font-size:.85rem;line-height:1.2;text-align:center}
+.prev .p:nth-child(2){transform:translateY(-14px)}
+.prev .p span{display:block;background:rgba(255,255,255,.18);border-radius:6px;padding:4px 6px;margin-top:6px;font-size:.68rem;font-weight:600}
+
+.trust{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:8px 0 48px}
+.trust div{padding:0 4px}
+.trust strong{display:block;font-size:.98rem}
+.trust span{color:var(--muted);font-size:.9rem}
+
+.work{padding-bottom:70px}
+.stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:0;padding:18px 8px;margin-bottom:28px}
+.st{display:flex;align-items:center;gap:12px;padding:0 14px;position:relative}
+.st+.st{border-left:1px solid var(--line)}
+.dot{width:30px;height:30px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center;font-weight:700;font-size:.82rem;color:var(--muted);flex:none;transition:.2s}
+.st b{display:block;font-size:.93rem;line-height:1.2}
+.st small{color:var(--muted);font-size:.8rem}
+.st[data-s="active"] .dot{border-color:var(--accent);color:var(--accent);background:var(--soft)}
+.st[data-s="done"] .dot{background:var(--ok);border-color:var(--ok);color:#fff}
+.st[data-s="done"] .dot::before{content:"✓"}
+.st[data-s="done"] .dot i{display:none}
+.dot i{font-style:normal}
+
+.rh{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.rh h2{margin:0;font-size:1.5rem;letter-spacing:-.02em}
+.rh p{margin:2px 0 0;color:var(--muted);font-size:.92rem}
+.btns{display:flex;gap:10px}
+.sec{border:1px solid var(--line);background:var(--surface);color:var(--ink);font-weight:700;padding:10px 16px;border-radius:10px;cursor:pointer;font-size:.92rem}
+.sec:hover{border-color:var(--accent);color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:18px}
+.clip{padding:12px;display:flex;flex-direction:column;gap:10px}
+.thumb{aspect-ratio:9/16;border-radius:10px;background:linear-gradient(170deg,var(--clip-a),var(--clip-b));color:#fff;padding:10px;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.thumb .dur{align-self:flex-start;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;font-size:.76rem;font-weight:600}
+.thumb .sb{text-align:center;font-weight:700;font-size:.98rem;line-height:1.2;margin-bottom:16px}
+.thumb .sb b{background:#fff;color:#0b1230;padding:0 4px;border-radius:3px}
+.meta{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.score{font-size:.78rem;font-weight:700;color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.clip h3{margin:0;font-size:.98rem;line-height:1.3}
+.clip p{margin:0;color:var(--muted);font-size:.86rem}
+.act{display:flex;gap:8px}
+.act button{flex:1;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:8px;cursor:pointer;font-weight:600;font-size:.84rem}
+.act button:first-child{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:10px;font-weight:600;font-size:.92rem;z-index:5;max-width:90vw}
+footer{border-top:1px solid var(--line);background:var(--surface);padding:22px 0;color:var(--muted);font-size:.88rem}
+@media (max-width:860px){.hero{grid-template-columns:1fr;gap:36px;padding-top:40px}.trust{grid-template-columns:1fr}.stepper{grid-template-columns:1fr 1fr;gap:16px 0}.st:nth-child(3){border-left:0}.nav-r a{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <div class="logo"><span class="mark" aria-hidden="true"><svg viewBox="0 0 14 14"><path d="M3 1.5v11l9-5.5z"/></svg></span>Anonymous AI</div>
+  <div class="nav-r"><a>How it works</a><a>Pricing</a><span class="pill">Early access</span></div>
+</div></nav>
+
+<main class="wrap">
+  <section class="hero">
+    <div>
+      <h1>Turn every message into ready-to-post clips.</h1>
+      <p class="lead">Add a video and Anonymous AI transcribes it, finds the strongest 30-second to 2-minute moments, and cuts them into vertical clips with subtitles.</p>
+      <div class="card in">
+        <div class="tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="url">YouTube link</button>
+          <button role="tab" aria-selected="false" data-tab="file">Upload file</button>
+        </div>
+        <div id="pane-url"><input type="url" id="url" placeholder="https://youtube.com/watch?v=…" aria-label="YouTube link"></div>
+        <div id="pane-file" class="hidden"><label class="drop" for="file" id="dropLabel">Choose a video or audio file</label><input type="file" id="file" accept="video/*,audio/*" class="hidden"></div>
+        <div class="opts">
+          <label>Clips <select id="count"><option>6</option><option selected>12</option></select></label>
+          <label>Length <select id="len"><option>30–60 sec</option><option selected>30 sec – 12 min</option></select></label>
+          <button class="go" id="go">Generate clips</button>
+        </div>
+        <p class="err" id="err" role="alert"></p>
+      </div>
+    </div>
+    <div class="prev" aria-hidden="true">
+      <div class="p">Mercy that meets you<span>00:48</span></div>
+      <div class="p">God is not late.<span>01:12</span></div>
+      <div class="p">You are not forgotten<span>00:36</span></div>
+    </div>
+  </section>
+
+  <section class="trust">
+    <div><strong>Full transcript</strong><span>Every word of the message, written out so nothing is missed.</span></div>
+    <div><strong>Moments that stand alone</strong><span>Each clip comes with a title, caption and impact score.</span></div>
+    <div><strong>Vertical with subtitles</strong><span>9:16 format for Reels, Shorts and TikTok.</span></div>
+  </section>
+
+  <section class="work" id="work">
+    <div class="card stepper" id="steps" aria-live="polite">
+      <div class="st" data-s="idle"><span class="dot"><i>1</i></span><div><b>Get video</b><small>Link or upload</small></div></div>
+      <div class="st" data-s="idle"><span class="dot"><i>2</i></span><div><b>Transcribe</b><small>Speech to text</small></div></div>
+      <div class="st" data-s="idle"><span class="dot"><i>3</i></span><div><b>Find moments</b><small>Titles and captions</small></div></div>
+      <div class="st" data-s="idle"><span class="dot"><i>4</i></span><div><b>Cut clips</b><small>9:16 with subtitles</small></div></div>
+    </div>
+    <div id="results" class="hidden" aria-label="Clips">
+      <div class="rh">
+        <div><h2>Your clips</h2><p id="rs"></p></div>
+        <div class="btns"><button class="sec" id="rescout">Re-Scout</button><button class="sec" id="all">Download all</button></div>
+      </div>
+      <div class="grid" id="grid"></div>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap">© 2026 Anonymous AI. Clips, made simple.</div></footer>
+<div class="toast hidden" id="toast" role="status"></div>
+
+<script>
+(function(){
+  var POOL=[
+    ["Faith and Sovereignty","God is not late. <b>He is never</b> late.","Trusting God’s timing when nothing makes sense yet."],
+    ["Mercy That Meets You","His mercy <b>found me</b> first.","Why grace arrives before we ask for it."],
+    ["When the Waiting Is Long","Waiting is not <b>wasted</b> time.","What God builds in you while you wait."],
+    ["You Are Not Forgotten","Heaven <b>knows your name</b>.","A word for anyone who feels overlooked."],
+    ["The Power of Forgiveness","Forgive. <b>Be free.</b>","Letting go of what others did to you."],
+    ["Pray Before You Panic","Pray first. <b>Then</b> plan.","A simple order that changes your week."],
+    ["A Heart of Thanks","Gratitude opens <b>closed doors</b>.","Thanksgiving in the middle of hard seasons."],
+    ["Raising Faithful Children","Your home is <b>their first church</b>.","What parents pass on without saying a word."],
+    ["Strength in Weakness","Weak hands, <b>strong God</b>.","Why your lowest point is not the end."],
+    ["Give Without Fear","You cannot <b>out-give</b> God.","Generosity when money is tight."],
+    ["Walk in the Light","Dark places <b>cannot hide</b> from Him.","Choosing honesty over image."],
+    ["Hope After Loss","Grief and hope <b>can sit together</b>.","Comfort for families who are mourning."],
+    ["Stand Firm Today","Do not <b>shrink back</b> now.","Courage for the next step of obedience."],
+    ["Peace in the Storm","He speaks, <b>the storm obeys</b>.","Finding calm when life feels loud."]
+  ];
+  var $=function(i){return document.getElementById(i)};
+  var tab="url",busy=false,seed=0,fileName="";
+  function toast(t){var e=$("toast");e.textContent=t;e.classList.remove("hidden");clearTimeout(toast.t);toast.t=setTimeout(function(){e.classList.add("hidden")},2600)}
+  document.querySelectorAll("[data-tab]").forEach(function(b){b.onclick=function(){
+    tab=b.dataset.tab;document.querySelectorAll("[data-tab]").forEach(function(x){x.setAttribute("aria-selected",x===b)});
+    $("pane-url").classList.toggle("hidden",tab!=="url");$("pane-file").classList.toggle("hidden",tab!=="file");$("err").textContent=""}});
+  $("file").onchange=function(){var f=this.files[0];fileName=f?f.name:"";$("dropLabel").textContent=f?f.name:"Choose a video or audio file"};
+  function setStep(n){document.querySelectorAll("#steps .st").forEach(function(li,i){li.dataset.s=i<n?"done":i===n?"active":"idle"})}
+  function wait(ms){return new Promise(function(r){setTimeout(r,ms)})}
+  function pick(n){
+    var a=POOL.slice(),out=[],s=seed+1;
+    for(var i=a.length-1;i>0;i--){s=(s*9301+49297)%233280;var j=Math.floor(s/233280*(i+1));var t=a[i];a[i]=a[j];a[j]=t}
+    for(var k=0;k<n;k++){var c=a[k%a.length];out.push({t:c[0],s:c[1],c:c[2],d:30+((k*17+seed*7)%91),sc:96-((k*3+seed)%14)})}
+    return out;
+  }
+  function fmt(d){return Math.floor(d/60)+":"+("0"+d%60).slice(-2)}
+  function render(){
+    var n=parseInt($("count").value,10),clips=pick(n);
+    $("rs").textContent=n+" moments found";
+    $("grid").innerHTML=clips.map(function(c,i){
+      return '<article class="card clip"><div class="thumb"><span class="dur">'+fmt(c.d)+'</span><div class="sb">'+c.s+'</div></div><div class="meta"><h3>'+c.t+'</h3><span class="score" title="Impact score">'+c.sc+'</span></div><p>'+c.c+'</p><div class="act"><button data-dl="'+i+'">Download</button><button data-cp="'+i+'">Copy caption</button></div></article>';
+    }).join("");
+    $("grid").onclick=function(e){
+      var b=e.target.closest("button");if(!b)return;
+      if(b.dataset.cp!==undefined){var c=clips[b.dataset.cp];var txt=c.t+": "+c.c;
+        if(navigator.clipboard){navigator.clipboard.writeText(txt).then(function(){toast("Caption copied")},function(){toast("Could not copy")})}else toast("Could not copy")}
+      else toast("Demo only: connect the clip-cutting server to download")};
+    $("results").classList.remove("hidden");
+  }
+  async function run(){
+    if(busy)return;
+    var err=$("err");err.textContent="";
+    if(tab==="url"){
+      if(!/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test($("url").value.trim())){err.textContent="Paste a full YouTube link, such as https://youtube.com/watch?v=…";return}
+    } else if(!fileName){err.textContent="Choose a video or audio file first.";return}
+    busy=true;$("go").disabled=true;$("go").textContent="Working…";$("results").classList.add("hidden");
+    $("work").scrollIntoView({behavior:"smooth",block:"start"});
+    var d=[900,1800,1500,1700];
+    for(var i=0;i<4;i++){setStep(i);await wait(d[i])}
+    setStep(4);render();
+    busy=false;$("go").disabled=false;$("go").textContent="Generate clips";
+  }
+  $("go").onclick=run;
+  $("rescout").onclick=async function(){
+    if(busy)return;seed++;busy=true;$("grid").style.opacity=".4";setStep(2);await wait(1400);setStep(3);await wait(900);setStep(4);
+    render();$("grid").style.opacity="1";busy=false;toast("Re-scouted: new moments picked")};
+  $("all").onclick=function(){toast("Demo only: connect the clip-cutting server to download")};
+})();
+</script>
+</body>
+</html>
