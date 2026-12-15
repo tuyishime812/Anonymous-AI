@@ -109,7 +109,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         "--no-warnings",
         "--ffmpeg-location", ff_dir,
         "-f",
-        "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+        "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/best",
         "--merge-output-format",
         "mp4",
         "-o",
@@ -161,6 +161,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
     attempts = [
         base_cmd + ["--extractor-args", "youtube:player_client=android,web", url],
         base_cmd + [url],
+        base_cmd + ["--extractor-args", "youtube:player_client=tv_embedded,web", url],
     ]
 
     last_err = None
@@ -175,8 +176,9 @@ def download_youtube(url: str, job_dir: Path) -> Path:
             break
         except HTTPException as e:
             last_err = e
-            # only retry on YouTube bot/rate-limit block; other errors should surface
-            if e.status_code == 502 and i < len(attempts) - 1:
+            detail = str(e.detail or "").lower()
+            retryable = e.status_code == 502 or "requested format is not available" in detail or "http error 403" in detail
+            if retryable and i < len(attempts) - 1:
                 continue
             raise
     if last_err is not None:
