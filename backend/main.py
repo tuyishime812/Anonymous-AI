@@ -29,7 +29,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 if GROQ_API_KEY:
     API_KEY = GROQ_API_KEY
     BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
-    CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.1-8b-instant").strip()
+    CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile").strip()
     WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
     PROVIDER = "groq"
 else:
@@ -103,7 +103,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
     out_tpl = str(job_dir / "source.%(ext)s")
     ff = ffmpeg_bin()
     ff_dir = str(Path(ff).parent)
-    cmd = [
+    base_cmd = [
         "yt-dlp",
         "--no-playlist",
         "--no-warnings",
@@ -115,35 +115,72 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         "-o",
         out_tpl,
     ]
-    # Optional: provide cookies for YouTube auth/rate-limit workarounds
+
+    # Optional: cookies (file path, or raw/base64 content via env)
     cookies_file = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    cookies_content = os.getenv("YTDLP_COOKIES", "").strip()
+    if cookies_content and not cookies_file:
+        cookies_file = str(job_dir / "cookies.txt")
+        try:
+            import base64
+            decoded = base64.b64decode(cookies_content).decode("utf-8", errors="ignore")
+            if "# Netscape" in decoded or "youtube" in decoded.lower():
+                cookies_text = decoded
+            else:
+                cookies_text = cookies_content
+        except Exception:
+            cookies_text = cookies_content
+        Path(cookies_file).write_text(cookies_text, encoding="utf-8")
     if cookies_file and Path(cookies_file).exists():
-        cmd += ["--cookies", cookies_file]
+        base_cmd += ["--cookies", cookies_file]
+
     cookies_from_browser = os.getenv("YTDLP_COOKIES_FROM_BROWSER", "").strip()
     if cookies_from_browser:
-        cmd += ["--cookies-from-browser", cookies_from_browser]
-    cmd.append(url)
+        base_cmd += ["--cookies-from-browser", cookies_from_browser]
+
+    proxy = os.getenv("YTDLP_PROXY", "").strip()
+    if proxy:
+        base_cmd += ["--proxy", proxy]
 
     def _run_download(c):
         try:
             run_cmd(c, timeout=900)
         except HTTPException as e:
             detail = str(e.detail or "")
-            if "Sign in to confirm" in detail or "429" in detail or "Too Many Requests" in detail:
+            if "Sign in to confirm" in detail or "429" in detail or "Too Many Requests" in detail or "not a bot" in detail.lower():
                 raise HTTPException(
                     status_code=502,
                     detail=(
-                        "YouTube blocked the download from this server (bot/rate limit). "
-                        "Try uploading the video file instead, or configure YTDLP_COOKIES_FILE on the backend."
+                        "YouTube blocked the download from this server (bot/rate-limit). "
+                        "Try the Upload file option, or set YTDLP_COOKIES (exported YouTube cookies) on the backend."
                     ),
                 )
             raise
 
-    try:
-        _run_download(cmd)
-    except FileNotFoundError:
-        cmd = [sys.executable, "-m", "yt_dlp"] + cmd[1:]
-        _run_download(cmd)
+    # Try a couple of player/client strategies for better compatibility on cloud IPs.
+    attempts = [
+        base_cmd + ["--extractor-args", "youtube:player_client=android,web", url],
+        base_cmd + [url],
+    ]
+
+    last_err = None
+    for i, cmd in enumerate(attempts):
+        try:
+            try:
+                _run_download(cmd)
+            except FileNotFoundError:
+                cmd2 = [sys.executable, "-m", "yt_dlp"] + cmd[1:]
+                _run_download(cmd2)
+            last_err = None
+            break
+        except HTTPException as e:
+            last_err = e
+            # only retry on YouTube bot/rate-limit block; other errors should surface
+            if e.status_code == 502 and i < len(attempts) - 1:
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
 
     candidates = sorted(job_dir.glob("source.*"))
     if not candidates:
@@ -296,26 +333,47 @@ Transcript:
 {transcript_text}
 """.strip()
 
-    try:
-        resp = client.chat.completions.create(
-            model=CHAT_MODEL,
-            temperature=0.7,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        )
-    except Exception:
-        # Some models/providers may not support response_format; retry without it.
-        resp = client.chat.completions.create(
-            model=CHAT_MODEL,
-            temperature=0.7,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user + "\n\nReturn ONLY JSON."},
-            ],
-        )
+    def _chat(model_name: str):
+        try:
+            return client.chat.completions.create(
+                model=model_name,
+                temperature=0.7,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            )
+        except Exception:
+            # Some models/providers may not support response_format; retry without it.
+            return client.chat.completions.create(
+                model=model_name,
+                temperature=0.7,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user + "\n\nReturn ONLY JSON."},
+                ],
+            )
+
+    model_candidates = [CHAT_MODEL]
+    for fallback in ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "gemma2-9b-it"]:
+        if fallback not in model_candidates:
+            model_candidates.append(fallback)
+
+    last_err = None
+    resp = None
+    for model_name in model_candidates:
+        try:
+            resp = _chat(model_name)
+            break
+        except Exception as e:
+            last_err = e
+            msg = str(e).lower()
+            if "model" in msg and ("not found" in msg or "does not exist" in msg or "not supported" in msg):
+                continue
+            raise
+    if resp is None:
+        raise HTTPException(status_code=500, detail=f"Chat model unavailable: {str(last_err)[:300]}")
     content = resp.choices[0].message.content or "{}"
     try:
         data = json.loads(content)
