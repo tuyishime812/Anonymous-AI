@@ -163,12 +163,30 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         i = no_format_cmd.index("-f")
         del no_format_cmd[i:i+2]
 
+    plain_cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--no-warnings",
+        "--ffmpeg-location", ff_dir,
+        "-o",
+        out_tpl,
+    ]
+    # keep cookies/proxy on plain_cmd too
+    if cookies_file and Path(cookies_file).exists():
+        plain_cmd += ["--cookies", cookies_file]
+    if cookies_from_browser:
+        plain_cmd += ["--cookies-from-browser", cookies_from_browser]
+    if proxy:
+        plain_cmd += ["--proxy", proxy]
+
     # Try a couple of player/client strategies for better compatibility on cloud IPs.
     attempts = [
-        base_cmd + ["--extractor-args", "youtube:player_client=android,web", url],
         base_cmd + [url],
-        base_cmd + ["--extractor-args", "youtube:player_client=tv_embedded,web", url],
+        base_cmd + ["--extractor-args", "youtube:player_client=android,web", url],
+        base_cmd + ["--extractor-args", "youtube:player_client=ios,web", url],
         no_format_cmd + [url],
+        plain_cmd + ["-f", "best", url],
+        plain_cmd + [url],
     ]
 
     last_err = None
