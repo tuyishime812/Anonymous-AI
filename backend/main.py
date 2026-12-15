@@ -29,7 +29,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 if GROQ_API_KEY:
     API_KEY = GROQ_API_KEY
     BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").strip()
-    CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile").strip()
+    CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-20b").strip()
     WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip()
     PROVIDER = "groq"
 else:
@@ -365,7 +365,7 @@ Transcript:
             )
 
     model_candidates = [CHAT_MODEL]
-    for fallback in ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "gemma2-9b-it"]:
+    for fallback in ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]:
         if fallback not in model_candidates:
             model_candidates.append(fallback)
 
