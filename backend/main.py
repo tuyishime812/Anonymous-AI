@@ -157,11 +157,18 @@ def download_youtube(url: str, job_dir: Path) -> Path:
                 )
             raise
 
+    no_format_cmd = [x for x in base_cmd]
+    # remove '-f ...' for a last-resort attempt
+    if "-f" in no_format_cmd:
+        i = no_format_cmd.index("-f")
+        del no_format_cmd[i:i+2]
+
     # Try a couple of player/client strategies for better compatibility on cloud IPs.
     attempts = [
         base_cmd + ["--extractor-args", "youtube:player_client=android,web", url],
         base_cmd + [url],
         base_cmd + ["--extractor-args", "youtube:player_client=tv_embedded,web", url],
+        no_format_cmd + [url],
     ]
 
     last_err = None
