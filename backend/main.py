@@ -106,6 +106,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
     cmd = [
         "yt-dlp",
         "--no-playlist",
+        "--no-warnings",
         "--ffmpeg-location", ff_dir,
         "-f",
         "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
@@ -113,13 +114,36 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         "mp4",
         "-o",
         out_tpl,
-        url,
     ]
+    # Optional: provide cookies for YouTube auth/rate-limit workarounds
+    cookies_file = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if cookies_file and Path(cookies_file).exists():
+        cmd += ["--cookies", cookies_file]
+    cookies_from_browser = os.getenv("YTDLP_COOKIES_FROM_BROWSER", "").strip()
+    if cookies_from_browser:
+        cmd += ["--cookies-from-browser", cookies_from_browser]
+    cmd.append(url)
+
+    def _run_download(c):
+        try:
+            run_cmd(c, timeout=900)
+        except HTTPException as e:
+            detail = str(e.detail or "")
+            if "Sign in to confirm" in detail or "429" in detail or "Too Many Requests" in detail:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "YouTube blocked the download from this server (bot/rate limit). "
+                        "Try uploading the video file instead, or configure YTDLP_COOKIES_FILE on the backend."
+                    ),
+                )
+            raise
+
     try:
-        run_cmd(cmd, timeout=900)
+        _run_download(cmd)
     except FileNotFoundError:
         cmd = [sys.executable, "-m", "yt_dlp"] + cmd[1:]
-        run_cmd(cmd, timeout=900)
+        _run_download(cmd)
 
     candidates = sorted(job_dir.glob("source.*"))
     if not candidates:
