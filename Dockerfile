@@ -2,9 +2,9 @@
 
 WORKDIR /app
 
-# ffmpeg (fallback/system) + fonts for subtitle rendering
+# ffmpeg (fallback/system) + fonts for subtitle rendering + node for yt-dlp js runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core nodejs \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt /app/requirements.txt

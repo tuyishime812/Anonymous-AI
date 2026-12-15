@@ -115,6 +115,9 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         "-o",
         out_tpl,
     ]
+    node_bin = shutil.which("node") or shutil.which("nodejs")
+    if node_bin:
+        base_cmd += ["--js-runtimes", f"node:{node_bin}"]
 
     # Optional: cookies (file path, or raw/base64 content via env)
     cookies_file = os.getenv("YTDLP_COOKIES_FILE", "").strip()
@@ -171,6 +174,8 @@ def download_youtube(url: str, job_dir: Path) -> Path:
         "-o",
         out_tpl,
     ]
+    if node_bin:
+        plain_cmd += ["--js-runtimes", f"node:{node_bin}"]
     # keep cookies/proxy on plain_cmd too
     if cookies_file and Path(cookies_file).exists():
         plain_cmd += ["--cookies", cookies_file]

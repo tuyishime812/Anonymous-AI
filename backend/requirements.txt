@@ -2,7 +2,7 @@
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 openai==1.59.7
-yt-dlp>=2025.1.26
+yt-dlp>=2026.1.0
 imageio-ffmpeg==0.5.1
 python-dotenv==1.0.1
 requests==2.32.3
