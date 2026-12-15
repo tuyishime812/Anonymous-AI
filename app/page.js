@@ -145,7 +145,12 @@ export default function Home() {
       clearTimers();
       setStepState(["idle", "idle", "idle", "idle"]);
       setStatusText("");
-      setError(err.message || "Processing failed.");
+      const msg = err?.message || "Processing failed.";
+      if (msg === "Failed to fetch" || msg.includes("NetworkError")) {
+        setError("Could not reach the backend. Make sure the API server is running on port 8000.");
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -161,14 +166,19 @@ export default function Home() {
     }
   }
 
-  function downloadClip(clip) {
-    if (!clip.download_url) return;
-    const href = clip.download_url.startsWith("http")
+  function clipHref(clip) {
+    if (!clip?.download_url) return "";
+    return clip.download_url.startsWith("http")
       ? clip.download_url
       : `${API_BASE}${clip.download_url}`;
+  }
+
+  function downloadClip(clip) {
+    const href = clipHref(clip);
+    if (!href) return;
     const a = document.createElement("a");
     a.href = href;
-    a.download = "";
+    a.download = `clip-${clip.id || "1"}.mp4`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -359,9 +369,19 @@ export default function Home() {
               <div className="grid" id="grid">
                 {clips.map((c) => (
                   <article className="card clip" key={c.id}>
-                    <div className="thumb">
+                    <div className="thumb thumb-video">
                       <span className="dur">{fmt(c.duration)}</span>
-                      <div className="sb" dangerouslySetInnerHTML={{ __html: c.subtitle || c.title }} />
+                      {clipHref(c) ? (
+                        <video
+                          className="clip-video"
+                          src={clipHref(c)}
+                          controls
+                          preload="metadata"
+                          playsInline
+                        />
+                      ) : (
+                        <div className="sb" dangerouslySetInnerHTML={{ __html: c.subtitle || c.title }} />
+                      )}
                     </div>
                     <div className="meta">
                       <h3>{c.title}</h3>

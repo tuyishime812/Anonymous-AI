@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -40,14 +41,13 @@ else:
 
 app = FastAPI(title="Anonymous AI Backend")
 
+_allowed_origins = os.getenv("ALLOWED_ORIGINS", "*").strip()
+allow_origins = [o.strip() for o in _allowed_origins.split(",") if o.strip()] or ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3001",
-    ],
-    allow_credentials=True,
+    allow_origins=allow_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -105,6 +105,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
     ff_dir = str(Path(ff).parent)
     cmd = [
         "yt-dlp",
+        "--no-playlist",
         "--ffmpeg-location", ff_dir,
         "-f",
         "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
@@ -117,7 +118,7 @@ def download_youtube(url: str, job_dir: Path) -> Path:
     try:
         run_cmd(cmd, timeout=900)
     except FileNotFoundError:
-        cmd = ["python", "-m", "yt_dlp"] + cmd[1:]
+        cmd = [sys.executable, "-m", "yt_dlp"] + cmd[1:]
         run_cmd(cmd, timeout=900)
 
     candidates = sorted(job_dir.glob("source.*"))
@@ -328,13 +329,37 @@ Transcript:
 
 
 _FFMPEG_RENDER_MODE = None  # cached: ("libx264"|"mpeg4", with_text_bool)
+_FONT_PATH = None
 
 
-def _run_ffmpeg(cmd: List[str], timeout: int = 600) -> (bool, str):
+def _run_ffmpeg(cmd: List[str], timeout: int = 600) -> tuple[bool, str]:
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
     ok = proc.returncode == 0
     err = (proc.stderr or proc.stdout or "").strip()[-1500:]
     return ok, err
+
+
+def resolve_font_path() -> str:
+    """Return an ffmpeg-friendly font path for drawtext, or empty string if none found."""
+    global _FONT_PATH
+    if _FONT_PATH is not None:
+        return _FONT_PATH
+    candidates = [
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+    ]
+    for c in candidates:
+        if Path(c).exists():
+            # ffmpeg drawtext filter wants colons escaped and backslashes as forward slashes/escaped
+            p = c.replace("\\", "/").replace(":", "\\:")
+            _FONT_PATH = p
+            return _FONT_PATH
+    _FONT_PATH = ""
+    return _FONT_PATH
 
 
 def make_vertical_clip(source: Path, out_path: Path, start: float, end: float, subtitle_text: str) -> None:
@@ -345,7 +370,8 @@ def make_vertical_clip(source: Path, out_path: Path, start: float, end: float, s
     vf_base = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1"
 
     plain = re.sub(r"<[^>]+>", "", subtitle_text or "").strip()
-    plain = plain.replace("\\", "").replace("'", "\u2019").replace(":", "\\:").replace("%", "\\%")
+    plain = plain.replace("\\", "").replace("'", "\u2019").replace('"', "").replace(":", "\\:").replace("%", "\\%")
+    plain = plain.replace("[", "(").replace("]", ")").replace(";", ",").replace("\n", " ").replace("\r", " ")
     plain = plain[:120]
 
     def wrapped_text(text: str) -> str:
@@ -364,8 +390,8 @@ def make_vertical_clip(source: Path, out_path: Path, start: float, end: float, s
         return "\\n".join(lines[:3])
 
     vf_text = vf_base
-    if plain:
-        font = "C\\:/Windows/Fonts/arial.ttf"
+    font = resolve_font_path()
+    if plain and font:
         vf_text = (
             vf_base
             + f",drawtext=fontfile='{font}':text='{wrapped_text(plain)}':fontcolor=white:fontsize=38:"
@@ -416,7 +442,13 @@ def make_vertical_clip(source: Path, out_path: Path, start: float, end: float, s
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "provider": PROVIDER, "chat_model": CHAT_MODEL, "whisper_model": WHISPER_MODEL}
+    return {
+        "ok": True,
+        "provider": PROVIDER,
+        "chat_model": CHAT_MODEL,
+        "whisper_model": WHISPER_MODEL,
+        "configured": bool(API_KEY),
+    }
 
 
 def _clamp_int(val, default, lo, hi):
@@ -448,6 +480,7 @@ async def process_video(
         length_preset = "medium"
     if auto:
         length_preset = "auto"
+        count = max(count, 8)
     if source_type not in ("url", "file"):
         raise HTTPException(status_code=400, detail="source_type must be 'url' or 'file'.")
 
@@ -469,10 +502,17 @@ async def process_video(
                 raise HTTPException(status_code=400, detail="Please upload a video or audio file.")
             filename = safe_name(file.filename)
             source = job_dir / f"source_{filename}"
-            content = await file.read()
-            if not content:
+            size = 0
+            with open(source, "wb") as out_f:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    out_f.write(chunk)
+            if size == 0:
+                source.unlink(missing_ok=True)
                 raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-            source.write_bytes(content)
 
         # 2. Extract audio & transcribe
         audio = extract_audio(source, job_dir)

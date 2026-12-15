@@ -1,0 +1,9 @@
+﻿node_modules
+.next
+.git
+backend/.env
+backend/jobs
+backend/__pycache__
+backend/bin
+*.mp4
+*.mp3
