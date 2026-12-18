@@ -199,9 +199,18 @@ export default function Home() {
       const outName = `out-${i + 1}.mp4`;
       const args = ["-y", "-ss", String(p.start), "-i", inputName, "-t", String(p.end - p.start)];
       if (format === "vertical") {
-        args.push("-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1");
+        // vertical crop requires re-encoding
+        args.push(
+          "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+          "-c:a", "aac", "-b:a", "128k",
+          "-movflags", "+faststart",
+          outName
+        );
+      } else {
+        // fast mode: stream copy (no re-encode)
+        args.push("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outName);
       }
-      args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", outName);
 
       await ffmpeg.exec(args);
       const data = await ffmpeg.readFile(outName);

@@ -155,20 +155,19 @@ export async function POST(request) {
 
     if (format === "vertical") {
       args.push(
-        "-vf",
-        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "23",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+        outputPath,
       );
+    } else {
+      // Fast mode: no re-encode, just copy streams.
+      args.push("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outputPath);
     }
-
-    args.push(
-      "-c:v", "libx264",
-      "-preset", "veryfast",
-      "-crf", "23",
-      "-c:a", "aac",
-      "-b:a", "128k",
-      "-movflags", "+faststart",
-      outputPath,
-    );
 
     try {
       await run(ffmpeg, args);
