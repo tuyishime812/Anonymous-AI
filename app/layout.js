@@ -8,14 +8,11 @@ const manrope = Manrope({
 });
 
 export const metadata = {
-  title: "Anonymous AI",
+  title: "Anonymous AI - Clip Cutter",
   description:
-    "Turn every message into ready-to-post clips. Anonymous AI transcribes your video, finds the strongest moments, and cuts them into vertical clips with subtitles.",
-  other: {
-    "claude:search":
-      "Anonymous AI turns a full video into short vertical clips. Paste a YouTube link or upload a file, watch the transcribe, find moments and cut steps, then review a grid of 9:16 clips with titles, captions and scores. Clean professional SaaS look. Similar to Viral Miner or Opus Clip, made for churches.",
-  },
+    "A simple platform for cutting video clips. Upload a video, choose the parts you want, and export clean clips.",
 };
+
 
 export const viewport = {
   width: "device-width",

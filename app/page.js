@@ -1,195 +1,240 @@
 ﻿"use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-const STEPS = [
-  { label: "Get video", sub: "Link or upload" },
-  { label: "Transcribe", sub: "Speech to text" },
-  { label: "Find moments", sub: "Titles and captions" },
-  { label: "Cut clips", sub: "9:16 with subtitles" },
-];
-
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
-
-function fmt(d) {
-  const sec = Math.max(0, Math.round(Number(d) || 0));
-  return Math.floor(sec / 60) + ":" + ("0" + (sec % 60)).slice(-2);
+function uid() {
+  return Math.random().toString(36).slice(2, 10);
 }
 
+function parseTime(value) {
+  if (value === null || value === undefined || value === "") return NaN;
+  const s = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+  const parts = s.split(":").map((p) => p.trim());
+  if (parts.some((p) => p === "" || isNaN(Number(p)))) return NaN;
+  if (parts.length === 3) return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1]);
+  return NaN;
+}
+
+function fmtSec(total) {
+  if (!Number.isFinite(total) || total < 0) return "0:00";
+  const s = Math.floor(total);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function toInputTime(total) {
+  if (!Number.isFinite(total) || total < 0) return "";
+  const s = Math.floor(total);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+const DEFAULT_CLIPS = [
+  { id: uid(), label: "Clip 1", start: "0:00", end: "0:30" },
+];
+
 export default function Home() {
-  const [tab, setTab] = useState("url");
-  const [url, setUrl] = useState("");
+  const [tab, setTab] = useState("file"); // file | url
   const [file, setFile] = useState(null);
-  const [fileName, setFileName] = useState("");
-  const [count, setCount] = useState("6");
-  const [minSeconds, setMinSeconds] = useState("30");
-  const [maxSeconds, setMaxSeconds] = useState("90");
-  const [autoMode, setAutoMode] = useState(false);
-  const [error, setError] = useState("");
+  const [youtubeUrl, setYoutubeUrl] = useState("");
+  const [videoUrl, setVideoUrl] = useState("");
+  const [duration, setDuration] = useState(null);
+  const [clips, setClips] = useState(DEFAULT_CLIPS);
+  const [format, setFormat] = useState("original"); // original | vertical
   const [busy, setBusy] = useState(false);
-  const [stepState, setStepState] = useState(["idle", "idle", "idle", "idle"]);
-  const [clips, setClips] = useState([]);
-  const [showResults, setShowResults] = useState(false);
+  const [error, setError] = useState("");
+  const [results, setResults] = useState([]);
   const [toast, setToast] = useState("");
-  const [statusText, setStatusText] = useState("");
-
-  const workRef = useRef(null);
+  const videoRef = useRef(null);
   const toastTimer = useRef(null);
-  const timersRef = useRef([]);
 
-  function showToast(message) {
-    setToast(message);
+  useEffect(() => {
+    return () => {
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      clearTimeout(toastTimer.current);
+    };
+  }, [videoUrl]);
+
+  function showToast(msg) {
+    setToast(msg);
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 2600);
+    toastTimer.current = setTimeout(() => setToast(""), 2400);
   }
 
-  function setStep(n) {
-    setStepState(STEPS.map((_, i) => (i < n ? "done" : i === n ? "active" : "idle")));
-  }
-
-  function clearTimers() {
-    timersRef.current.forEach(clearTimeout);
-    timersRef.current = [];
-  }
-
-  function schedule(fn, ms) {
-    const t = setTimeout(fn, ms);
-    timersRef.current.push(t);
-    return t;
-  }
-
-  function startProgress() {
-    clearTimers();
-    setStep(0);
-    setStatusText("Downloading / preparing your video...");
-    schedule(() => { setStep(1); setStatusText("Transcribing audio..."); }, 2500);
-    schedule(() => { setStep(2); setStatusText("Finding the best moments..."); }, 12000);
-    schedule(() => { setStep(3); setStatusText("Cutting vertical clips..."); }, 28000);
-  }
-
-  function handleFileChange(e) {
+  function onFileChange(e) {
     const f = e.target.files && e.target.files[0];
-    setFile(f || null);
-    setFileName(f ? f.name : "");
+    setError("");
+    setResults([]);
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    if (!f) {
+      setFile(null);
+      setVideoUrl("");
+      setDuration(null);
+      return;
+    }
+    setFile(f);
+    const u = URL.createObjectURL(f);
+    setVideoUrl(u);
+    setDuration(null);
   }
 
-  async function run() {
+  function onLoadedMetadata(e) {
+    const d = e.currentTarget.duration;
+    if (Number.isFinite(d)) {
+      setDuration(d);
+      setClips((prev) => {
+        if (prev.length === 1 && prev[0].start === "0:00" && (prev[0].end === "0:30" || prev[0].end === "")) {
+          const end = Math.min(d, 30);
+          return [{ ...prev[0], end: toInputTime(end) }];
+        }
+        return prev;
+      });
+    }
+  }
+
+  function updateClip(id, patch) {
+    setClips((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  }
+
+  function addClip() {
+    setClips((prev) => {
+      const last = prev[prev.length - 1];
+      const lastEnd = last ? parseTime(last.end) : 0;
+      const start = Number.isFinite(lastEnd) ? lastEnd : 0;
+      const end = Number.isFinite(duration) ? Math.min(duration, start + 30) : start + 30;
+      return [
+        ...prev,
+        {
+          id: uid(),
+          label: `Clip ${prev.length + 1}`,
+          start: toInputTime(start),
+          end: toInputTime(end),
+        },
+      ];
+    });
+  }
+
+  function removeClip(id) {
+    setClips((prev) => (prev.length === 1 ? prev : prev.filter((c) => c.id !== id)));
+  }
+
+  function setClipFromPreview(id, which) {
+    const v = videoRef.current;
+    if (!v) return;
+    updateClip(id, { [which]: toInputTime(v.currentTime) });
+  }
+
+  function splitEvenly() {
+    if (!Number.isFinite(duration) || duration <= 0) {
+      setError("Load a local video file first so its duration is known (for YouTube links, set times manually).");
+      return;
+    }
+    const countStr = window.prompt("How many equal clips do you want?", "4");
+    if (!countStr) return;
+    const count = Math.max(1, Math.min(20, parseInt(countStr, 10) || 0));
+    if (!count) return;
+    const len = duration / count;
+    const next = Array.from({ length: count }, (_, i) => {
+      const start = i * len;
+      const end = i === count - 1 ? duration : (i + 1) * len;
+      return { id: uid(), label: `Clip ${i + 1}`, start: toInputTime(start), end: toInputTime(end) };
+    });
+    setClips(next);
+  }
+
+  async function cutClips() {
     if (busy) return;
     setError("");
+    setResults([]);
 
+    if (tab === "file" && !file) {
+      setError("Choose a video file first.");
+      return;
+    }
     if (tab === "url") {
-      const trimmed = url.trim();
+      const trimmed = youtubeUrl.trim();
       if (!/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(trimmed)) {
-        setError("Paste a full YouTube link, such as https://youtube.com/watch?v=...");
+        setError("Paste a valid YouTube link (for example: https://youtube.com/watch?v=...).");
         return;
       }
-    } else if (!file) {
-      setError("Choose a video or audio file first.");
+    }
+    if (clips.length === 0) {
+      setError("Add at least one clip.");
       return;
     }
 
-    setBusy(true);
-    setShowResults(false);
-    setClips([]);
-    if (workRef.current) {
-      workRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    const prepared = [];
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i];
+      const start = parseTime(c.start);
+      const end = parseTime(c.end);
+      if (!Number.isFinite(start) || start < 0) {
+        setError(`Clip ${i + 1}: enter a valid start time (e.g. 0:30 or 90).`);
+        return;
+      }
+      if (!Number.isFinite(end) || end <= start) {
+        setError(`Clip ${i + 1}: end time must be after start time.`);
+        return;
+      }
+      prepared.push({ start, end, label: c.label || `Clip ${i + 1}` });
     }
 
-    startProgress();
-
+    setBusy(true);
     try {
       const fd = new FormData();
-      fd.append("source_type", tab);
-      fd.append("count", String(count || "6"));
-      fd.append("length_preset", autoMode ? "auto" : "custom");
-      fd.append("min_seconds", String(minSeconds || "30"));
-      fd.append("max_seconds", String(maxSeconds || "90"));
-      fd.append("auto_mode", autoMode ? "true" : "false");
       if (tab === "url") {
-        fd.append("youtube_url", url.trim());
+        fd.append("youtube_url", youtubeUrl.trim());
       } else {
         fd.append("file", file);
       }
+      fd.append("clips", JSON.stringify(prepared));
+      fd.append("format", format);
 
-      const res = await fetch(`${API_BASE}/api/process`, {
-        method: "POST",
-        body: fd,
-      });
-
+      const res = await fetch("/api/cut", { method: "POST", body: fd });
       const raw = await res.text();
       let data = {};
-      try {
-        data = raw ? JSON.parse(raw) : {};
-      } catch {
-        data = {};
-      }
+      try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
       if (!res.ok) {
-        const detail =
-          data?.detail ||
-          (raw && raw.length < 400 ? raw : "") ||
-          `Request failed (${res.status}). Make sure the backend is running on port 8000.`;
-        throw new Error(detail);
+        throw new Error(data?.error || raw?.slice(0, 300) || `Request failed (${res.status})`);
       }
-
-      const received = Array.isArray(data.clips) ? data.clips : [];
-      if (received.length === 0) {
-        throw new Error("No clips were generated. Try a different video or settings.");
-      }
-
-      clearTimers();
-      setStep(4);
-      setStatusText("");
-      setClips(received);
-      setShowResults(true);
+      const out = Array.isArray(data.clips) ? data.clips : [];
+      if (out.length === 0) throw new Error("No clips were returned.");
+      setResults(out);
+      showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
     } catch (err) {
-      clearTimers();
-      setStepState(["idle", "idle", "idle", "idle"]);
-      setStatusText("");
-      const msg = err?.message || "Processing failed.";
-      if (msg === "Failed to fetch" || msg.includes("NetworkError")) {
-        setError("Could not reach the backend. Make sure the API server is running on port 8000.");
-      } else {
-        setError(msg);
-      }
+      setError(err?.message || "Failed to cut clips.");
     } finally {
       setBusy(false);
     }
   }
 
-  async function copyCaption(clip) {
-    const text = clip.title + ": " + clip.caption;
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast("Caption copied");
-    } catch {
-      showToast("Could not copy");
-    }
-  }
-
-  function clipHref(clip) {
-    if (!clip?.download_url) return "";
-    return clip.download_url.startsWith("http")
-      ? clip.download_url
-      : `${API_BASE}${clip.download_url}`;
-  }
-
-  function downloadClip(clip) {
-    const href = clipHref(clip);
-    if (!href) return;
+  function download(url, name) {
     const a = document.createElement("a");
-    a.href = href;
-    a.download = `clip-${clip.id || "1"}.mp4`;
+    a.href = url;
+    a.download = name || "clip.mp4";
     document.body.appendChild(a);
     a.click();
     a.remove();
   }
 
   function downloadAll() {
-    if (!clips.length) return;
-    clips.forEach((clip, i) => {
-      setTimeout(() => downloadClip(clip), i * 350);
-    });
+    results.forEach((r, i) => setTimeout(() => download(r.download_url, r.name), i * 300));
   }
+
+  const totalSelected = useMemo(() => {
+    return clips.reduce((sum, c) => {
+      const s = parseTime(c.start);
+      const e = parseTime(c.end);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) return sum + (e - s);
+      return sum;
+    }, 0);
+  }, [clips]);
 
   return (
     <>
@@ -204,213 +249,248 @@ export default function Home() {
             Anonymous AI
           </div>
           <div className="nav-r">
-            <a href="#work">How it works</a>
-            <span className="pill">Beta</span>
+            <span className="pill">Clip cutter</span>
           </div>
         </div>
       </nav>
 
       <main className="wrap">
-        <section className="hero">
+        <section className="hero hero-single">
           <div>
-            <h1>Turn every message into ready-to-post clips.</h1>
+            <p className="eyebrow">Simple video clip cutter</p>
+            <h1>Cut your video into clips.</h1>
             <p className="lead">
-              Add a video and Anonymous AI transcribes it, finds the strongest 30-second to 2-minute
-              moments, and cuts them into vertical clips with subtitles.
+              Paste a YouTube link or upload a video, choose the parts you want, and export them as
+              separate clips. No transcription, no AI &mdash; just clean cuts.
             </p>
-            <div className="card in">
-              <div className="tabs" role="tablist" aria-label="Input type">
-                <button
-                  role="tab"
-                  aria-selected={tab === "url"}
-                  onClick={() => { setTab("url"); setError(""); }}
-                  type="button"
-                >
-                  YouTube link
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={tab === "file"}
-                  onClick={() => { setTab("file"); setError(""); }}
-                  type="button"
-                >
-                  Upload file
-                </button>
-              </div>
+          </div>
+        </section>
 
-              <div id="pane-url" className={tab === "url" ? "" : "hidden"}>
+        <section className="workspace">
+          <div className="card panel">
+            <div className="panel-head">
+              <div>
+                <h2 className="panel-title">1. Choose a video</h2>
+                <p className="panel-sub">Use a local file, or paste a YouTube link.</p>
+              </div>
+              {duration !== null && <span className="badge">Duration: {fmtSec(duration)}</span>}
+            </div>
+
+            <div className="tabs" role="tablist" aria-label="Video source">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "file"}
+                onClick={() => { setTab("file"); setError(""); }}
+              >
+                Upload file
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "url"}
+                onClick={() => { setTab("url"); setError(""); }}
+              >
+                YouTube link
+              </button>
+            </div>
+
+            {tab === "file" ? (
+              <>
+                <label className="drop" htmlFor="video-file">
+                  {file ? file.name : "Choose a video file"}
+                </label>
+                <input
+                  id="video-file"
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={onFileChange}
+                />
+              </>
+            ) : (
+              <div>
                 <input
                   type="url"
-                  id="url"
+                  value={youtubeUrl}
+                  onChange={(e) => { setYoutubeUrl(e.target.value); setError(""); }}
                   placeholder="https://youtube.com/watch?v=..."
                   aria-label="YouTube link"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                />
+                <p className="hint">
+                  Note: on some hosts (like Render/Vercel) YouTube may block server downloads. If that happens, download the video and use “Upload file”.
+                </p>
+              </div>
+            )}
+
+            {tab === "file" && videoUrl && (
+              <div className="preview-wrap">
+                <video
+                  ref={videoRef}
+                  className="preview-video"
+                  src={videoUrl}
+                  controls
+                  preload="metadata"
+                  onLoadedMetadata={onLoadedMetadata}
                 />
               </div>
+            )}
+          </div>
 
-              <div id="pane-file" className={tab === "file" ? "" : "hidden"}>
-                <label className="drop" htmlFor="file" id="dropLabel">
-                  {fileName || "Choose a video or audio file"}
-                </label>
-                <input
-                  type="file"
-                  id="file"
-                  accept="video/*,audio/*"
-                  className="hidden"
-                  onChange={handleFileChange}
-                />
+          <div className="card panel">
+            <div className="panel-head">
+              <div>
+                <h2 className="panel-title">2. Pick the clips</h2>
+                <p className="panel-sub">
+                  Set a start and end time for each clip. For local files, use the player to grab the current time.
+                </p>
               </div>
-
-              <div className="opts">
-                <label>
-                  Clips{" "}
-                  <input
-                    type="number"
-                    min="1"
-                    max="20"
-                    value={count}
-                    onChange={(e) => setCount(e.target.value)}
-                    disabled={busy || autoMode}
-                    style={{ width: 72, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink)" }}
-                  />
-                </label>
-                <label>
-                  Min (sec){" "}
-                  <input
-                    type="number"
-                    min="10"
-                    max="300"
-                    value={minSeconds}
-                    onChange={(e) => setMinSeconds(e.target.value)}
-                    disabled={busy || autoMode}
-                    style={{ width: 84, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink)" }}
-                  />
-                </label>
-                <label>
-                  Max (sec){" "}
-                  <input
-                    type="number"
-                    min="15"
-                    max="300"
-                    value={maxSeconds}
-                    onChange={(e) => setMaxSeconds(e.target.value)}
-                    disabled={busy || autoMode}
-                    style={{ width: 84, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink)" }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="sec"
-                  onClick={() => setAutoMode((v) => !v)}
-                  disabled={busy}
-                  aria-pressed={autoMode}
-                  style={autoMode ? { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--soft)" } : undefined}
-                  title="Let AI choose clip count and lengths"
-                >
-                  {autoMode ? "AI deciding" : "Let AI decide"}
+              <div className="panel-actions">
+                <button type="button" className="sec small" onClick={splitEvenly} disabled={busy}>
+                  Split evenly
                 </button>
-                <button className="go" id="go" onClick={run} disabled={busy} type="button">
-                  {busy ? "Processing..." : "Generate clips"}
+                <button type="button" className="sec small" onClick={addClip} disabled={busy}>
+                  + Add clip
                 </button>
               </div>
-              <p className="err" id="err" role="alert">{error}</p>
             </div>
-          </div>
 
-
-        </section>
-
-        <section className="trust">
-          <div>
-            <strong>Full transcript</strong>
-            <span>Every word of the message, written out so nothing is missed.</span>
-          </div>
-          <div>
-            <strong>Moments that stand alone</strong>
-            <span>Each clip comes with a title, caption and impact score.</span>
-          </div>
-          <div>
-            <strong>Vertical with subtitles</strong>
-            <span>9:16 format for Reels, Shorts and TikTok.</span>
-          </div>
-        </section>
-
-        <section className="work" id="work" ref={workRef}>
-          <div className="card stepper" id="steps" aria-live="polite">
-            {STEPS.map((s, i) => (
-              <div className="st" data-s={stepState[i]} key={s.label}>
-                <span className="dot"><i>{i + 1}</i></span>
-                <div>
-                  <b>{s.label}</b>
-                  <small>{s.sub}</small>
-                </div>
-              </div>
-            ))}
-          </div>
-          {statusText && <p style={{ color: "var(--muted)", marginTop: -12, marginBottom: 18, fontSize: ".92rem" }}>{statusText}</p>}
-
-          {showResults && (
-            <div id="results" aria-label="Clips">
-              <div className="rh">
-                <div>
-                  <h2>Your clips</h2>
-                  <p id="rs">{clips.length} moments found</p>
-                </div>
-                <div className="btns">
-                  <button className="sec" id="rescout" onClick={run} type="button" disabled={busy}>
-                    Regenerate
-                  </button>
-                  <button className="sec" id="all" type="button" onClick={downloadAll}>
-                    Download all
-                  </button>
-                </div>
-              </div>
-              <div className="grid" id="grid">
-                {clips.map((c) => (
-                  <article className="card clip" key={c.id}>
-                    <div className="thumb thumb-video">
-                      <span className="dur">{fmt(c.duration)}</span>
-                      {clipHref(c) ? (
-                        <video
-                          className="clip-video"
-                          src={clipHref(c)}
-                          controls
-                          preload="metadata"
-                          playsInline
-                        />
-                      ) : (
-                        <div className="sb" dangerouslySetInnerHTML={{ __html: c.subtitle || c.title }} />
-                      )}
-                    </div>
-                    <div className="meta">
-                      <h3>{c.title}</h3>
-                      <span className="score" title="Impact score">{c.score}</span>
-                    </div>
-                    <p>{c.caption}</p>
-                    <div className="act">
-                      <button type="button" onClick={() => downloadClip(c)}>
-                        Download
-                      </button>
-                      <button type="button" onClick={() => copyCaption(c)}>
-                        Copy caption
+            <div className="clip-list">
+              {clips.map((c, idx) => (
+                <div className="clip-row" key={c.id}>
+                  <div className="clip-row-index">{idx + 1}</div>
+                  <label className="field">
+                    <span>Label</span>
+                    <input
+                      type="text"
+                      value={c.label}
+                      onChange={(e) => updateClip(c.id, { label: e.target.value })}
+                      placeholder={`Clip ${idx + 1}`}
+                      disabled={busy}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Start</span>
+                    <div className="time-input">
+                      <input
+                        type="text"
+                        value={c.start}
+                        onChange={(e) => updateClip(c.id, { start: e.target.value })}
+                        placeholder="0:00"
+                        disabled={busy}
+                      />
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={() => setClipFromPreview(c.id, "start")}
+                        disabled={busy || !videoUrl || tab !== "file"}
+                        title="Use current video time"
+                      >
+                        Use time
                       </button>
                     </div>
-                  </article>
-                ))}
-              </div>
+                  </label>
+                  <label className="field">
+                    <span>End</span>
+                    <div className="time-input">
+                      <input
+                        type="text"
+                        value={c.end}
+                        onChange={(e) => updateClip(c.id, { end: e.target.value })}
+                        placeholder="0:30"
+                        disabled={busy}
+                      />
+                      <button
+                        type="button"
+                        className="mini"
+                        onClick={() => setClipFromPreview(c.id, "end")}
+                        disabled={busy || !videoUrl || tab !== "file"}
+                        title="Use current video time"
+                      >
+                        Use time
+                      </button>
+                    </div>
+                  </label>
+                  <div className="clip-row-end">
+                    <span className="clip-len">
+                      {(() => {
+                        const s = parseTime(c.start);
+                        const e = parseTime(c.end);
+                        return Number.isFinite(s) && Number.isFinite(e) && e > s ? fmtSec(e - s) : "—";
+                      })()}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => removeClip(c.id)}
+                      disabled={busy || clips.length === 1}
+                      aria-label={`Remove clip ${idx + 1}`}
+                      title="Remove"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
+
+            <div className="options-row">
+              <label className="field format-field">
+                <span>Output format</span>
+                <select value={format} onChange={(e) => setFormat(e.target.value)} disabled={busy}>
+                  <option value="original">Original size</option>
+                  <option value="vertical">Vertical 9:16 (crop)</option>
+                </select>
+              </label>
+              <div className="summary">
+                <span>{clips.length} clip{clips.length === 1 ? "" : "s"}</span>
+                <span className="dot-sep">•</span>
+                <span>{fmtSec(totalSelected)} total</span>
+              </div>
+              <button type="button" className="go" onClick={cutClips} disabled={busy}>
+                {busy ? "Cutting..." : "Cut clips"}
+              </button>
+            </div>
+
+            <p className="err" role="alert">{error}</p>
+          </div>
         </section>
+
+        {results.length > 0 && (
+          <section className="results">
+            <div className="rh">
+              <div>
+                <h2>Your clips</h2>
+                <p className="panel-sub">{results.length} clip{results.length === 1 ? "" : "s"} ready</p>
+              </div>
+              <button type="button" className="sec" onClick={downloadAll}>Download all</button>
+            </div>
+            <div className="grid">
+              {results.map((r) => (
+                <article className="card clip" key={r.id}>
+                  <div className="thumb thumb-video">
+                    <span className="dur">{r.durationLabel}</span>
+                    <video className="clip-video" src={r.download_url} controls preload="metadata" playsInline />
+                  </div>
+                  <div className="meta">
+                    <h3>{r.label}</h3>
+                    <span className="score">{r.startLabel} - {r.endLabel}</span>
+                  </div>
+                  <div className="act">
+                    <button type="button" onClick={() => download(r.download_url, r.name)}>Download</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
 
       <footer>
-        <div className="wrap">&copy; 2026 Anonymous AI. Clips, made simple.</div>
+        <div className="wrap">&copy; 2026 Anonymous AI. Simple clip cutting.</div>
       </footer>
 
-      {toast && (
-        <div className="toast" id="toast" role="status">{toast}</div>
-      )}
+      {toast && <div className="toast" role="status">{toast}</div>}
     </>
   );
 }

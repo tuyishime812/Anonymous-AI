@@ -1,60 +1,50 @@
 ﻿# Anonymous AI
 
-Turn long videos (YouTube link or upload) into vertical 9:16 clips with transcript-based moment picking.
+A simple Next.js platform for cutting video clips. Paste a YouTube link or upload a local video, pick the parts you want, and export them as separate clips.
 
 ## What it does
-- Upload a video/audio file or paste a YouTube link
-- Transcribes speech (Groq Whisper by default, free)
-- Uses an LLM to pick the best standalone moments (title, caption, subtitle, score)
-- Cuts vertical 9:16 clips with ffmpeg and returns downloadable MP4 files
+
+- Use a local video file or a YouTube link
+- Set start and end times for one or more clips (or split a local video evenly)
+- Choose output format: original size or vertical 9:16 crop
+- Cut clips with ffmpeg and download the results
+
+No transcription. No AI. Just clip cutting.
 
 ## Prerequisites
-- Node.js 18+ (for the Next.js frontend)
-- Python 3.10+ (for the FastAPI backend)
-- A free **Groq API key** (recommended): https://console.groq.com
 
-> ffmpeg is bundled via the Python `imageio-ffmpeg` package (no separate install needed).  
-> YouTube downloads use `yt-dlp` (installed from `backend/requirements.txt`).
+- Node.js 18+
+
+ffmpeg is bundled via the `ffmpeg-static` npm package (no separate install needed).
 
 ## Setup
 
-### 1) Frontend
 ```bash
 npm install
 ```
 
-### 2) Backend
-```bash
-python -m pip install -r backend/requirements.txt
-```
-
-Create `backend/.env` (use `backend/.env.example` as a template):
-```env
-GROQ_API_KEY=your_groq_api_key_here
-# Optional:
-# GROQ_CHAT_MODEL=llama-3.1-8b-instant
-# GROQ_WHISPER_MODEL=whisper-large-v3-turbo
-```
-
 ## Run (development)
 
-Start the backend (terminal 1):
-```bash
-cd backend
-python -m uvicorn main:app --reload --port 8000
-```
-
-Start the frontend (terminal 2):
 ```bash
 npm run dev
 ```
 
 Open http://localhost:3000
 
-The Next.js app proxies `/api/*` requests to the FastAPI backend on port 8000.
+## How it works
+
+- The frontend is a Next.js app (`app/page.js`).
+- Cutting is handled by a Next.js API route (`app/api/cut/route.js`).
+- For local files, the video is uploaded and cut directly.
+- For YouTube links, the server downloads the video first, then cuts the requested clips.
+- Generated clips are saved under `jobs/<job_id>/` and served through `app/api/jobs/[...path]/route.js`.
+
+## Hosting note (important)
+
+YouTube may block video downloads from server IPs on some hosts (including Render/Vercel). If a YouTube link fails on a hosted deployment, upload the video file directly instead. Local file uploads work normally.
 
 ## Notes
-- Generated clips are saved under `backend/jobs/<job_id>/`.
-- If `GROQ_API_KEY` is not set, the backend falls back to `OPENAI_API_KEY` (paid).
-- For best results use videos with clear speech.
-- Very large uploads may hit provider size limits; shorter clips/sources are more reliable.
+
+- Generated clips are saved under the local `jobs/` folder.
+- For best results use common video formats (mp4/mov/webm).
+- Very large uploads may take longer to process depending on your machine/host limits.
