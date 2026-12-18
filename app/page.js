@@ -63,6 +63,7 @@ export default function Home() {
   const toastTimer = useRef(null);
   const ffmpegRef = useRef(null);
   const ffmpegLoadingRef = useRef(null);
+  const clipLengthRef = useRef("30");
 
   useEffect(() => {
     return () => {
@@ -97,17 +98,37 @@ export default function Home() {
     setDuration(null);
   }
 
+  function buildAllClips(videoDuration, lenSeconds) {
+    const len = Math.max(5, Math.min(60 * 30, parseFloat(lenSeconds) || 30));
+    const next = [];
+    let i = 0;
+    for (let start = 0; start < videoDuration - 0.5; start += len) {
+      const end = Math.min(videoDuration, start + len);
+      if (end - start < 0.5) break;
+      i += 1;
+      next.push({
+        id: uid(),
+        label: `Clip ${i}`,
+        start: toInputTime(start),
+        end: toInputTime(end),
+        selected: true,
+      });
+      if (next.length >= 60) break;
+    }
+    return next;
+  }
+
   function onLoadedMetadata(e) {
     const d = e.currentTarget.duration;
     if (Number.isFinite(d)) {
       setDuration(d);
-      setClips((prev) => {
-        if (prev.length === 1 && prev[0].start === "0:00" && (prev[0].end === "0:30" || prev[0].end === "")) {
-          const end = Math.min(d, 30);
-          return [{ ...prev[0], end: toInputTime(end) }];
-        }
-        return prev;
-      });
+      // Auto-generate all clips for local video so the user can pick.
+      const next = buildAllClips(d, clipLengthRef.current);
+      if (next.length > 0) {
+        setClips(next);
+      } else {
+        setClips([{ id: uid(), label: "Clip 1", start: "0:00", end: toInputTime(Math.min(d, 30)), selected: true }]);
+      }
     }
   }
 
@@ -158,25 +179,10 @@ export default function Home() {
 
   function makeAllClips() {
     if (!Number.isFinite(duration) || duration <= 0) {
-      setError("Load a local video file first so its duration is known (for YouTube links, set times manually).");
+      setError("Load a local video file first so its duration is known.");
       return;
     }
-    const len = Math.max(5, Math.min(60 * 30, parseFloat(clipLength) || 30));
-    const next = [];
-    let i = 0;
-    for (let start = 0; start < duration - 0.5; start += len) {
-      const end = Math.min(duration, start + len);
-      if (end - start < 0.5) break;
-      i += 1;
-      next.push({
-        id: uid(),
-        label: `Clip ${i}`,
-        start: toInputTime(start),
-        end: toInputTime(end),
-        selected: true,
-      });
-      if (next.length >= 60) break; // safety cap
-    }
+    const next = buildAllClips(duration, clipLength);
     if (next.length === 0) {
       setError("Could not generate clips for this video.");
       return;
@@ -509,7 +515,7 @@ export default function Home() {
                     min="5"
                     max="1800"
                     value={clipLength}
-                    onChange={(e) => setClipLength(e.target.value)}
+                    onChange={(e) => { setClipLength(e.target.value); clipLengthRef.current = e.target.value; }}
                     disabled={busy}
                   />
                 </label>
