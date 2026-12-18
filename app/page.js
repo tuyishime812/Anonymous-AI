@@ -43,7 +43,7 @@ function safeLabel(name) {
     .slice(0, 60) || "clip";
 }
 
-const DEFAULT_CLIPS = [{ id: uid(), label: "Clip 1", start: "0:00", end: "0:30" }];
+const DEFAULT_CLIPS = [{ id: uid(), label: "Clip 1", start: "0:00", end: "0:30", selected: true }];
 
 export default function Home() {
   const [tab, setTab] = useState("file"); // file | url
@@ -53,6 +53,7 @@ export default function Home() {
   const [duration, setDuration] = useState(null);
   const [clips, setClips] = useState(DEFAULT_CLIPS);
   const [format, setFormat] = useState("original"); // original | vertical
+  const [clipLength, setClipLength] = useState("30");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
@@ -122,7 +123,7 @@ export default function Home() {
       const end = Number.isFinite(duration) ? Math.min(duration, start + 30) : start + 30;
       return [
         ...prev,
-        { id: uid(), label: `Clip ${prev.length + 1}`, start: toInputTime(start), end: toInputTime(end) },
+        { id: uid(), label: `Clip ${prev.length + 1}`, start: toInputTime(start), end: toInputTime(end), selected: true },
       ];
     });
   }
@@ -144,15 +145,49 @@ export default function Home() {
     }
     const countStr = window.prompt("How many equal clips do you want?", "4");
     if (!countStr) return;
-    const count = Math.max(1, Math.min(20, parseInt(countStr, 10) || 0));
+    const count = Math.max(1, Math.min(40, parseInt(countStr, 10) || 0));
     if (!count) return;
     const len = duration / count;
     const next = Array.from({ length: count }, (_, i) => {
       const start = i * len;
       const end = i === count - 1 ? duration : (i + 1) * len;
-      return { id: uid(), label: `Clip ${i + 1}`, start: toInputTime(start), end: toInputTime(end) };
+      return { id: uid(), label: `Clip ${i + 1}`, start: toInputTime(start), end: toInputTime(end), selected: true };
     });
     setClips(next);
+  }
+
+  function makeAllClips() {
+    if (!Number.isFinite(duration) || duration <= 0) {
+      setError("Load a local video file first so its duration is known (for YouTube links, set times manually).");
+      return;
+    }
+    const len = Math.max(5, Math.min(60 * 30, parseFloat(clipLength) || 30));
+    const next = [];
+    let i = 0;
+    for (let start = 0; start < duration - 0.5; start += len) {
+      const end = Math.min(duration, start + len);
+      if (end - start < 0.5) break;
+      i += 1;
+      next.push({
+        id: uid(),
+        label: `Clip ${i}`,
+        start: toInputTime(start),
+        end: toInputTime(end),
+        selected: true,
+      });
+      if (next.length >= 60) break; // safety cap
+    }
+    if (next.length === 0) {
+      setError("Could not generate clips for this video.");
+      return;
+    }
+    setError("");
+    setClips(next);
+    showToast(`Generated ${next.length} clips`);
+  }
+
+  function toggleAllClips(checked) {
+    setClips((prev) => prev.map((c) => ({ ...c, selected: checked })));
   }
 
   async function ensureFfmpeg() {
@@ -300,21 +335,27 @@ export default function Home() {
       return;
     }
 
+    const selectedClips = clips.filter((c) => c.selected !== false);
+    if (selectedClips.length === 0) {
+      setError("Select at least one clip to cut.");
+      return;
+    }
+
     const prepared = [];
-    for (let i = 0; i < clips.length; i++) {
-      const c = clips[i];
+    for (let i = 0; i < selectedClips.length; i++) {
+      const c = selectedClips[i];
       const start = parseTime(c.start);
       const end = parseTime(c.end);
       if (!Number.isFinite(start) || start < 0) {
-        setError(`Clip ${i + 1}: enter a valid start time (e.g. 0:30 or 90).`);
+        setError(`"${c.label || `Clip ${i + 1}`}": enter a valid start time (e.g. 0:30 or 90).`);
         return;
       }
       if (!Number.isFinite(end) || end <= start) {
-        setError(`Clip ${i + 1}: end time must be after start time.`);
+        setError(`"${c.label || `Clip ${i + 1}`}": end time must be after start time.`);
         return;
       }
       if (end - start > 60 * 30) {
-        setError(`Clip ${i + 1}: clip is too long (max 30 minutes).`);
+        setError(`"${c.label || `Clip ${i + 1}`}": clip is too long (max 30 minutes).`);
         return;
       }
       prepared.push({
@@ -357,6 +398,7 @@ export default function Home() {
 
   const totalSelected = useMemo(() => {
     return clips.reduce((sum, c) => {
+      if (c.selected === false) return sum;
       const s = parseTime(c.start);
       const e = parseTime(c.end);
       if (Number.isFinite(s) && Number.isFinite(e) && e > s) return sum + (e - s);
@@ -447,18 +489,61 @@ export default function Home() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">2. Pick the clips</h2>
-                <p className="panel-sub">Set start and end times for each clip. For local files, use the player to grab the current time.</p>
+                <p className="panel-sub">Set times manually, or generate all clips automatically and choose which ones to cut.</p>
               </div>
               <div className="panel-actions">
-                <button type="button" className="sec small" onClick={splitEvenly} disabled={busy}>Split evenly</button>
                 <button type="button" className="sec small" onClick={addClip} disabled={busy}>+ Add clip</button>
               </div>
             </div>
 
+            <div className="auto-clips card-sub">
+              <div className="auto-clips-left">
+                <strong className="auto-title">All clips</strong>
+                <span className="panel-sub">Split the whole video into clips and pick the ones you want.</span>
+              </div>
+              <div className="auto-clips-controls">
+                <label className="inline-field">
+                  <span>Clip length (sec)</span>
+                  <input
+                    type="number"
+                    min="5"
+                    max="1800"
+                    value={clipLength}
+                    onChange={(e) => setClipLength(e.target.value)}
+                    disabled={busy}
+                  />
+                </label>
+                <button type="button" className="sec small" onClick={makeAllClips} disabled={busy || !Number.isFinite(duration)}>Make all clips</button>
+                <button type="button" className="sec small" onClick={splitEvenly} disabled={busy || !Number.isFinite(duration)}>Split evenly</button>
+              </div>
+            </div>
+
+            <div className="clip-list-head">
+              <label className="select-all">
+                <input
+                  type="checkbox"
+                  checked={clips.length > 0 && clips.every((c) => c.selected !== false)}
+                  onChange={(e) => toggleAllClips(e.target.checked)}
+                  disabled={busy}
+                />
+                <span>Select all</span>
+              </label>
+              <span className="panel-sub">{clips.filter((c) => c.selected !== false).length} of {clips.length} selected</span>
+            </div>
+
             <div className="clip-list">
               {clips.map((c, idx) => (
-                <div className="clip-row" key={c.id}>
-                  <div className="clip-row-index">{idx + 1}</div>
+                <div className={`clip-row ${c.selected === false ? "is-muted" : ""}`} key={c.id}>
+                  <label className="clip-check">
+                    <input
+                      type="checkbox"
+                      checked={c.selected !== false}
+                      onChange={(e) => updateClip(c.id, { selected: e.target.checked })}
+                      disabled={busy}
+                      aria-label={`Select clip ${idx + 1}`}
+                    />
+                    <span className="clip-row-index">{idx + 1}</span>
+                  </label>
                   <label className="field">
                     <span>Label</span>
                     <input type="text" value={c.label} onChange={(e) => updateClip(c.id, { label: e.target.value })} placeholder={`Clip ${idx + 1}`} disabled={busy} />
@@ -500,12 +585,12 @@ export default function Home() {
                 </select>
               </label>
               <div className="summary">
-                <span>{clips.length} clip{clips.length === 1 ? "" : "s"}</span>
+                <span>{clips.filter((c) => c.selected !== false).length} selected</span>
                 <span className="dot-sep">•</span>
                 <span>{fmtSec(totalSelected)} total</span>
               </div>
               <button type="button" className="go" onClick={cutClips} disabled={busy}>
-                {busy ? "Cutting..." : "Cut clips"}
+                {busy ? "Cutting..." : `Cut ${clips.filter((c) => c.selected !== false).length} clip${clips.filter((c) => c.selected !== false).length === 1 ? "" : "s"}`}
               </button>
             </div>
 
