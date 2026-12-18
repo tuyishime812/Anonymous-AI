@@ -123,9 +123,17 @@ export default function Home() {
     if (Number.isFinite(d)) {
       setDuration(d);
       // Auto-generate all clips for local video so the user can pick.
-      const next = buildAllClips(d, clipLengthRef.current);
+      // For long videos, pick a sensible default length to keep the workspace fast.
+      let autoLen = parseFloat(clipLengthRef.current) || 30;
+      if (d > 20 * 60 && autoLen < 60) autoLen = 60;
+      if (d > 60 * 60 && autoLen < 90) autoLen = 90;
+      const next = buildAllClips(d, autoLen);
       if (next.length > 0) {
         setClips(next);
+        if (String(autoLen) !== String(clipLengthRef.current)) {
+          setClipLength(String(autoLen));
+          clipLengthRef.current = String(autoLen);
+        }
       } else {
         setClips([{ id: uid(), label: "Clip 1", start: "0:00", end: toInputTime(Math.min(d, 30)), selected: true }]);
       }
