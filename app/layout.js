@@ -8,9 +8,9 @@ const manrope = Manrope({
 });
 
 export const metadata = {
-  title: "Anonymous AI - Clip Cutter",
+  title: "Anonymous AI",
   description:
-    "A simple platform for cutting video clips. Upload a video, choose the parts you want, and export clean clips.",
+    "Anonymous AI is a focused video clipping workspace for creating clean, share-ready clips from long-form videos.",
 };
 
 

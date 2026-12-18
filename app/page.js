@@ -425,7 +425,7 @@ export default function Home() {
             Anonymous AI
           </div>
           <div className="nav-r">
-            <span className="pill">Clip cutter</span>
+            <span className="pill">Workspace</span>
           </div>
         </div>
       </nav>
@@ -433,11 +433,11 @@ export default function Home() {
       <main className="wrap">
         <section className="hero hero-single">
           <div>
-            <p className="eyebrow">Simple video clip cutter</p>
-            <h1>Cut your video into clips.</h1>
+            <p className="eyebrow">Anonymous AI</p>
+            <h1>Create clean clips from any video.</h1>
             <p className="lead">
-              Upload a video or paste a YouTube link, choose the parts you want, and export clean clips.
-              No transcription. No AI. Just cuts.
+              A focused workspace for turning long videos into polished, share-ready clips. Upload your footage,
+              define the segments that matter, and export with precision.
             </p>
           </div>
         </section>
@@ -636,7 +636,7 @@ export default function Home() {
       </main>
 
       <footer>
-        <div className="wrap">&copy; 2026 Anonymous AI. Simple clip cutting.</div>
+        <div className="wrap">&copy; 2026 Anonymous AI. Built for precise video clipping.</div>
       </footer>
 
       {toast && <div className="toast" role="status">{toast}</div>}

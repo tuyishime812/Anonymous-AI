@@ -1,6 +1,6 @@
 ﻿# Anonymous AI
 
-A simple Next.js platform for cutting video clips. Paste a YouTube link or upload a local video, pick the parts you want, and export them as separate clips.
+Anonymous AI is a focused Next.js workspace for turning long-form videos into clean, share-ready clips. Upload a local video or paste a YouTube link, define the segments you need, and export them with precision.
 
 ## What it does
 
