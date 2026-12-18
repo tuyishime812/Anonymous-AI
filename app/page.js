@@ -35,9 +35,15 @@ function toInputTime(total) {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-const DEFAULT_CLIPS = [
-  { id: uid(), label: "Clip 1", start: "0:00", end: "0:30" },
-];
+function safeLabel(name) {
+  return String(name || "clip")
+    .replace(/[^a-zA-Z0-9-_ ]/g, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .slice(0, 60) || "clip";
+}
+
+const DEFAULT_CLIPS = [{ id: uid(), label: "Clip 1", start: "0:00", end: "0:30" }];
 
 export default function Home() {
   const [tab, setTab] = useState("file"); // file | url
@@ -48,11 +54,14 @@ export default function Home() {
   const [clips, setClips] = useState(DEFAULT_CLIPS);
   const [format, setFormat] = useState("original"); // original | vertical
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [results, setResults] = useState([]);
   const [toast, setToast] = useState("");
   const videoRef = useRef(null);
   const toastTimer = useRef(null);
+  const ffmpegRef = useRef(null);
+  const ffmpegLoadingRef = useRef(null);
 
   useEffect(() => {
     return () => {
@@ -70,7 +79,10 @@ export default function Home() {
   function onFileChange(e) {
     const f = e.target.files && e.target.files[0];
     setError("");
-    setResults([]);
+    setResults((prev) => {
+      prev.forEach((r) => { if (r.url?.startsWith("blob:")) URL.revokeObjectURL(r.url); });
+      return [];
+    });
     if (videoUrl) URL.revokeObjectURL(videoUrl);
     if (!f) {
       setFile(null);
@@ -110,12 +122,7 @@ export default function Home() {
       const end = Number.isFinite(duration) ? Math.min(duration, start + 30) : start + 30;
       return [
         ...prev,
-        {
-          id: uid(),
-          label: `Clip ${prev.length + 1}`,
-          start: toInputTime(start),
-          end: toInputTime(end),
-        },
+        { id: uid(), label: `Clip ${prev.length + 1}`, start: toInputTime(start), end: toInputTime(end) },
       ];
     });
   }
@@ -148,10 +155,125 @@ export default function Home() {
     setClips(next);
   }
 
+  async function ensureFfmpeg() {
+    if (ffmpegRef.current) return ffmpegRef.current;
+    if (ffmpegLoadingRef.current) return ffmpegLoadingRef.current;
+
+    ffmpegLoadingRef.current = (async () => {
+      setProgress("Loading video engine...");
+      const { FFmpeg } = await import("@ffmpeg/ffmpeg");
+      const { toBlobURL } = await import("@ffmpeg/util");
+      const ffmpeg = new FFmpeg();
+      ffmpeg.on("log", () => {});
+      const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+      await ffmpeg.load({
+        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
+        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
+      });
+      ffmpegRef.current = ffmpeg;
+      ffmpegLoadingRef.current = null;
+      return ffmpeg;
+    })();
+
+    try {
+      return await ffmpegLoadingRef.current;
+    } catch (e) {
+      ffmpegLoadingRef.current = null;
+      throw e;
+    }
+  }
+
+  async function cutLocalClips(prepared) {
+    const ffmpeg = await ensureFfmpeg();
+    const { fetchFile } = await import("@ffmpeg/util");
+    const ext = (file.name?.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
+    const inputName = `input.${ext}`;
+
+    setProgress("Preparing video...");
+    await ffmpeg.writeFile(inputName, await fetchFile(file));
+
+    const out = [];
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      setProgress(`Cutting clip ${i + 1} of ${prepared.length}...`);
+      const outName = `out-${i + 1}.mp4`;
+      const args = ["-y", "-ss", String(p.start), "-i", inputName, "-t", String(p.end - p.start)];
+      if (format === "vertical") {
+        args.push("-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1");
+      }
+      args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", outName);
+
+      await ffmpeg.exec(args);
+      const data = await ffmpeg.readFile(outName);
+      const blob = new Blob([data.buffer || data], { type: "video/mp4" });
+      const url = URL.createObjectURL(blob);
+      out.push({
+        id: i + 1,
+        name: `${safeLabel(p.label)}.mp4`,
+        label: p.label,
+        startLabel: p.startLabel,
+        endLabel: p.endLabel,
+        durationLabel: p.durationLabel,
+        url,
+      });
+      setResults([...out]);
+      try { await ffmpeg.deleteFile(outName); } catch {}
+    }
+
+    try { await ffmpeg.deleteFile(inputName); } catch {}
+    return out;
+  }
+
+  async function cutYoutubeClips(prepared) {
+    const out = [];
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      setProgress(`Cutting clip ${i + 1} of ${prepared.length}...`);
+      const fd = new FormData();
+      fd.append("youtube_url", youtubeUrl.trim());
+      fd.append("start", String(p.start));
+      fd.append("end", String(p.end));
+      fd.append("label", p.label);
+      fd.append("format", format);
+
+      const res = await fetch("/api/cut", { method: "POST", body: fd });
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        let message = `Failed to cut clip ${i + 1} (${res.status})`;
+        if (contentType.includes("application/json")) {
+          const data = await res.json().catch(() => ({}));
+          message = data?.error || message;
+        } else {
+          const text = await res.text().catch(() => "");
+          if (text) message = text.slice(0, 300);
+        }
+        throw new Error(message);
+      }
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      out.push({
+        id: i + 1,
+        name: `${safeLabel(p.label)}.mp4`,
+        label: p.label,
+        startLabel: p.startLabel,
+        endLabel: p.endLabel,
+        durationLabel: p.durationLabel,
+        url,
+      });
+      setResults([...out]);
+    }
+    return out;
+  }
+
   async function cutClips() {
     if (busy) return;
     setError("");
-    setResults([]);
+    setProgress("");
+    setResults((prev) => {
+      prev.forEach((r) => { if (r.url?.startsWith("blob:")) URL.revokeObjectURL(r.url); });
+      return [];
+    });
 
     if (tab === "file" && !file) {
       setError("Choose a video file first.");
@@ -182,33 +304,30 @@ export default function Home() {
         setError(`Clip ${i + 1}: end time must be after start time.`);
         return;
       }
-      prepared.push({ start, end, label: c.label || `Clip ${i + 1}` });
+      if (end - start > 60 * 30) {
+        setError(`Clip ${i + 1}: clip is too long (max 30 minutes).`);
+        return;
+      }
+      prepared.push({
+        start,
+        end,
+        label: c.label || `Clip ${i + 1}`,
+        startLabel: toInputTime(start),
+        endLabel: toInputTime(end),
+        durationLabel: fmtSec(end - start),
+      });
     }
 
     setBusy(true);
     try {
-      const fd = new FormData();
-      if (tab === "url") {
-        fd.append("youtube_url", youtubeUrl.trim());
-      } else {
-        fd.append("file", file);
-      }
-      fd.append("clips", JSON.stringify(prepared));
-      fd.append("format", format);
-
-      const res = await fetch("/api/cut", { method: "POST", body: fd });
-      const raw = await res.text();
-      let data = {};
-      try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
-      if (!res.ok) {
-        throw new Error(data?.error || raw?.slice(0, 300) || `Request failed (${res.status})`);
-      }
-      const out = Array.isArray(data.clips) ? data.clips : [];
-      if (out.length === 0) throw new Error("No clips were returned.");
-      setResults(out);
+      const out = tab === "file" ? await cutLocalClips(prepared) : await cutYoutubeClips(prepared);
+      setProgress("");
       showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
     } catch (err) {
-      setError(err?.message || "Failed to cut clips.");
+      console.error(err);
+      const msg = err?.message || "Failed to cut clips.";
+      setError(msg);
+      setProgress("");
     } finally {
       setBusy(false);
     }
@@ -224,7 +343,7 @@ export default function Home() {
   }
 
   function downloadAll() {
-    results.forEach((r, i) => setTimeout(() => download(r.download_url, r.name), i * 300));
+    results.forEach((r, i) => setTimeout(() => download(r.url, r.name), i * 300));
   }
 
   const totalSelected = useMemo(() => {
@@ -260,8 +379,8 @@ export default function Home() {
             <p className="eyebrow">Simple video clip cutter</p>
             <h1>Cut your video into clips.</h1>
             <p className="lead">
-              Paste a YouTube link or upload a video, choose the parts you want, and export them as
-              separate clips. No transcription, no AI &mdash; just clean cuts.
+              Upload a video or paste a YouTube link, choose the parts you want, and export clean clips.
+              No transcription. No AI. Just cuts.
             </p>
           </div>
         </section>
@@ -271,26 +390,16 @@ export default function Home() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">1. Choose a video</h2>
-                <p className="panel-sub">Use a local file, or paste a YouTube link.</p>
+                <p className="panel-sub">Use a local file for the most reliable results.</p>
               </div>
               {duration !== null && <span className="badge">Duration: {fmtSec(duration)}</span>}
             </div>
 
             <div className="tabs" role="tablist" aria-label="Video source">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "file"}
-                onClick={() => { setTab("file"); setError(""); }}
-              >
+              <button type="button" role="tab" aria-selected={tab === "file"} onClick={() => { setTab("file"); setError(""); }}>
                 Upload file
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "url"}
-                onClick={() => { setTab("url"); setError(""); }}
-              >
+              <button type="button" role="tab" aria-selected={tab === "url"} onClick={() => { setTab("url"); setError(""); }}>
                 YouTube link
               </button>
             </div>
@@ -300,13 +409,8 @@ export default function Home() {
                 <label className="drop" htmlFor="video-file">
                   {file ? file.name : "Choose a video file"}
                 </label>
-                <input
-                  id="video-file"
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
-                  onChange={onFileChange}
-                />
+                <input id="video-file" type="file" accept="video/*" className="hidden" onChange={onFileChange} />
+                <p className="hint">Local files are cut in your browser for speed and reliability.</p>
               </>
             ) : (
               <div>
@@ -318,21 +422,14 @@ export default function Home() {
                   aria-label="YouTube link"
                 />
                 <p className="hint">
-                  Note: on some hosts (like Render/Vercel) YouTube may block server downloads. If that happens, download the video and use “Upload file”.
+                  Note: some hosts (including Vercel/Render) may block YouTube downloads. If a link fails, download the video and use “Upload file”.
                 </p>
               </div>
             )}
 
             {tab === "file" && videoUrl && (
               <div className="preview-wrap">
-                <video
-                  ref={videoRef}
-                  className="preview-video"
-                  src={videoUrl}
-                  controls
-                  preload="metadata"
-                  onLoadedMetadata={onLoadedMetadata}
-                />
+                <video ref={videoRef} className="preview-video" src={videoUrl} controls preload="metadata" onLoadedMetadata={onLoadedMetadata} />
               </div>
             )}
           </div>
@@ -341,17 +438,11 @@ export default function Home() {
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">2. Pick the clips</h2>
-                <p className="panel-sub">
-                  Set a start and end time for each clip. For local files, use the player to grab the current time.
-                </p>
+                <p className="panel-sub">Set start and end times for each clip. For local files, use the player to grab the current time.</p>
               </div>
               <div className="panel-actions">
-                <button type="button" className="sec small" onClick={splitEvenly} disabled={busy}>
-                  Split evenly
-                </button>
-                <button type="button" className="sec small" onClick={addClip} disabled={busy}>
-                  + Add clip
-                </button>
+                <button type="button" className="sec small" onClick={splitEvenly} disabled={busy}>Split evenly</button>
+                <button type="button" className="sec small" onClick={addClip} disabled={busy}>+ Add clip</button>
               </div>
             </div>
 
@@ -361,54 +452,20 @@ export default function Home() {
                   <div className="clip-row-index">{idx + 1}</div>
                   <label className="field">
                     <span>Label</span>
-                    <input
-                      type="text"
-                      value={c.label}
-                      onChange={(e) => updateClip(c.id, { label: e.target.value })}
-                      placeholder={`Clip ${idx + 1}`}
-                      disabled={busy}
-                    />
+                    <input type="text" value={c.label} onChange={(e) => updateClip(c.id, { label: e.target.value })} placeholder={`Clip ${idx + 1}`} disabled={busy} />
                   </label>
                   <label className="field">
                     <span>Start</span>
                     <div className="time-input">
-                      <input
-                        type="text"
-                        value={c.start}
-                        onChange={(e) => updateClip(c.id, { start: e.target.value })}
-                        placeholder="0:00"
-                        disabled={busy}
-                      />
-                      <button
-                        type="button"
-                        className="mini"
-                        onClick={() => setClipFromPreview(c.id, "start")}
-                        disabled={busy || !videoUrl || tab !== "file"}
-                        title="Use current video time"
-                      >
-                        Use time
-                      </button>
+                      <input type="text" value={c.start} onChange={(e) => updateClip(c.id, { start: e.target.value })} placeholder="0:00" disabled={busy} />
+                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "start")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <label className="field">
                     <span>End</span>
                     <div className="time-input">
-                      <input
-                        type="text"
-                        value={c.end}
-                        onChange={(e) => updateClip(c.id, { end: e.target.value })}
-                        placeholder="0:30"
-                        disabled={busy}
-                      />
-                      <button
-                        type="button"
-                        className="mini"
-                        onClick={() => setClipFromPreview(c.id, "end")}
-                        disabled={busy || !videoUrl || tab !== "file"}
-                        title="Use current video time"
-                      >
-                        Use time
-                      </button>
+                      <input type="text" value={c.end} onChange={(e) => updateClip(c.id, { end: e.target.value })} placeholder="0:30" disabled={busy} />
+                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "end")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <div className="clip-row-end">
@@ -419,16 +476,7 @@ export default function Home() {
                         return Number.isFinite(s) && Number.isFinite(e) && e > s ? fmtSec(e - s) : "—";
                       })()}
                     </span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => removeClip(c.id)}
-                      disabled={busy || clips.length === 1}
-                      aria-label={`Remove clip ${idx + 1}`}
-                      title="Remove"
-                    >
-                      ×
-                    </button>
+                    <button type="button" className="icon-btn" onClick={() => removeClip(c.id)} disabled={busy || clips.length === 1} aria-label={`Remove clip ${idx + 1}`} title="Remove">×</button>
                   </div>
                 </div>
               ))}
@@ -452,6 +500,7 @@ export default function Home() {
               </button>
             </div>
 
+            {progress && <p className="hint" style={{ marginTop: 12 }}>{progress}</p>}
             <p className="err" role="alert">{error}</p>
           </div>
         </section>
@@ -470,14 +519,14 @@ export default function Home() {
                 <article className="card clip" key={r.id}>
                   <div className="thumb thumb-video">
                     <span className="dur">{r.durationLabel}</span>
-                    <video className="clip-video" src={r.download_url} controls preload="metadata" playsInline />
+                    <video className="clip-video" src={r.url} controls preload="metadata" playsInline />
                   </div>
                   <div className="meta">
                     <h3>{r.label}</h3>
                     <span className="score">{r.startLabel} - {r.endLabel}</span>
                   </div>
                   <div className="act">
-                    <button type="button" onClick={() => download(r.download_url, r.name)}>Download</button>
+                    <button type="button" onClick={() => download(r.url, r.name)}>Download</button>
                   </div>
                 </article>
               ))}

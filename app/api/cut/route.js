@@ -5,7 +5,6 @@ import path from "path";
 import os from "os";
 import crypto from "crypto";
 import { pipeline } from "stream/promises";
-import { Readable } from "stream";
 import ffmpegStatic from "ffmpeg-static";
 import ytdl from "@distube/ytdl-core";
 
@@ -42,7 +41,6 @@ function safeName(name) {
 }
 
 function parseTime(value) {
-  // accepts seconds (number/string) or HH:MM:SS / MM:SS
   if (value === null || value === undefined || value === "") return NaN;
   const s = String(value).trim();
   if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
@@ -51,13 +49,6 @@ function parseTime(value) {
   if (parts.length === 3) return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
   if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1]);
   return NaN;
-}
-
-function fmtSec(sec) {
-  const s = Math.max(0, Math.round(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${String(r).padStart(2, "0")}`;
 }
 
 function isYoutubeUrl(value) {
@@ -78,7 +69,6 @@ async function downloadYoutube(url, destPath) {
     throw new Error(`Could not fetch YouTube video info: ${msg.slice(0, 300)}`);
   }
 
-  // Prefer a single-file mp4 with audio+video. Fall back to highest with both.
   const formats = info.formats || [];
   const mp4WithBoth = formats
     .filter((f) => f.hasVideo && f.hasAudio && f.container === "mp4")
@@ -110,134 +100,104 @@ async function downloadYoutube(url, destPath) {
 
 export async function POST(request) {
   let inputPath = null;
-  let downloadedYoutube = false;
+  let outputPath = null;
   try {
     const form = await request.formData();
     const file = form.get("file");
     const youtubeUrl = String(form.get("youtube_url") || "").trim();
-    const clipsRaw = form.get("clips");
     const format = String(form.get("format") || "original");
+    const start = parseTime(form.get("start"));
+    const end = parseTime(form.get("end"));
+    const label = safeName(form.get("label") || "clip");
 
-    let clips;
-    try {
-      clips = JSON.parse(String(clipsRaw || "[]"));
-    } catch {
-      return NextResponse.json({ error: "Invalid clips data." }, { status: 400 });
+    if (!Number.isFinite(start) || start < 0) {
+      return NextResponse.json({ error: "Invalid start time." }, { status: 400 });
     }
-    if (!Array.isArray(clips) || clips.length === 0) {
-      return NextResponse.json({ error: "Add at least one clip with a start and end time." }, { status: 400 });
+    if (!Number.isFinite(end) || end <= start) {
+      return NextResponse.json({ error: "End time must be after start time." }, { status: 400 });
     }
-    if (clips.length > 20) {
-      return NextResponse.json({ error: "Maximum 20 clips at a time." }, { status: 400 });
+    const duration = end - start;
+    if (duration < 0.5) {
+      return NextResponse.json({ error: "Clip is too short." }, { status: 400 });
+    }
+    if (duration > 60 * 30) {
+      return NextResponse.json({ error: "Clip is too long (max 30 minutes)." }, { status: 400 });
     }
 
     const jobId = crypto.randomUUID();
-    const jobsRoot = path.join(process.cwd(), "jobs");
-    const jobDir = path.join(jobsRoot, jobId);
-    fs.mkdirSync(jobDir, { recursive: true });
+    const tmp = os.tmpdir();
 
     if (youtubeUrl) {
       if (!isYoutubeUrl(youtubeUrl)) {
         return NextResponse.json({ error: "Please enter a valid YouTube link." }, { status: 400 });
       }
-      inputPath = path.join(os.tmpdir(), `clipper-input-${jobId}.mp4`);
-      downloadedYoutube = true;
+      inputPath = path.join(tmp, `clipper-input-${jobId}.mp4`);
       await downloadYoutube(youtubeUrl, inputPath);
     } else if (file && typeof file !== "string") {
       const originalName = file.name || "upload.mp4";
       const ext = path.extname(originalName) || ".mp4";
-      inputPath = path.join(os.tmpdir(), `clipper-input-${jobId}${ext}`);
+      inputPath = path.join(tmp, `clipper-input-${jobId}${ext}`);
       const buffer = Buffer.from(await file.arrayBuffer());
       fs.writeFileSync(inputPath, buffer);
     } else {
       return NextResponse.json({ error: "Upload a video file or paste a YouTube link." }, { status: 400 });
     }
 
+    outputPath = path.join(tmp, `clipper-out-${jobId}-${label}.mp4`);
     const ffmpeg = getFfmpegPath();
-    const results = [];
 
-    for (let i = 0; i < clips.length; i++) {
-      const c = clips[i] || {};
-      const start = parseTime(c.start);
-      const end = parseTime(c.end);
-      const label = safeName(c.label || `clip-${i + 1}`);
+    const args = [
+      "-y",
+      "-ss", String(start),
+      "-i", inputPath,
+      "-t", String(duration),
+    ];
 
-      if (!Number.isFinite(start) || start < 0) {
-        return NextResponse.json({ error: `Clip ${i + 1}: invalid start time.` }, { status: 400 });
-      }
-      if (!Number.isFinite(end) || end <= start) {
-        return NextResponse.json({ error: `Clip ${i + 1}: end time must be after start time.` }, { status: 400 });
-      }
-      const duration = end - start;
-      if (duration < 0.5) {
-        return NextResponse.json({ error: `Clip ${i + 1}: clip is too short.` }, { status: 400 });
-      }
-      if (duration > 60 * 30) {
-        return NextResponse.json({ error: `Clip ${i + 1}: clip is too long (max 30 minutes).` }, { status: 400 });
-      }
-
-      const outName = `${String(i + 1).padStart(2, "0")}-${label}.mp4`;
-      const outPath = path.join(jobDir, outName);
-
-      const args = [
-        "-y",
-        "-ss", String(start),
-        "-i", inputPath,
-        "-t", String(duration),
-      ];
-
-      if (format === "vertical") {
-        // 9:16 center crop then scale to 1080x1920, pad if needed
-        args.push(
-          "-vf",
-          "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
-        );
-      }
-
+    if (format === "vertical") {
       args.push(
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "23",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-movflags", "+faststart",
-        outPath,
+        "-vf",
+        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
       );
-
-      try {
-        await run(ffmpeg, args);
-      } catch (err) {
-        const msg = err?.message || String(err);
-        if (msg.includes("ENOENT") || msg.toLowerCase().includes("not found")) {
-          return NextResponse.json({
-            error: "ffmpeg was not found. Install ffmpeg or ensure ffmpeg-static is available.",
-          }, { status: 500 });
-        }
-        return NextResponse.json({ error: `Failed to cut clip ${i + 1}: ${msg.slice(0, 500)}` }, { status: 500 });
-      }
-
-      results.push({
-        id: i + 1,
-        name: outName,
-        label: c.label || `Clip ${i + 1}`,
-        start,
-        end,
-        duration,
-        startLabel: fmtSec(start),
-        endLabel: fmtSec(end),
-        durationLabel: fmtSec(duration),
-        download_url: `/api/jobs/${jobId}/${encodeURIComponent(outName)}`,
-      });
     }
 
-    return NextResponse.json({ jobId, clips: results });
+    args.push(
+      "-c:v", "libx264",
+      "-preset", "veryfast",
+      "-crf", "23",
+      "-c:a", "aac",
+      "-b:a", "128k",
+      "-movflags", "+faststart",
+      outputPath,
+    );
+
+    try {
+      await run(ffmpeg, args);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      if (msg.includes("ENOENT") || msg.toLowerCase().includes("not found")) {
+        return NextResponse.json({
+          error: "ffmpeg was not found on the server. On Vercel, ffmpeg-static may not be available in serverless functions; use local hosting or a server with ffmpeg installed.",
+        }, { status: 500 });
+      }
+      return NextResponse.json({ error: `Failed to cut clip: ${msg.slice(0, 500)}` }, { status: 500 });
+    }
+
+    const data = fs.readFileSync(outputPath);
+    return new NextResponse(data, {
+      status: 200,
+      headers: {
+        "Content-Type": "video/mp4",
+        "Content-Length": String(data.length),
+        "Content-Disposition": `attachment; filename="${label}.mp4"`,
+        "Cache-Control": "no-store",
+      },
+    });
   } catch (err) {
     console.error("cut error", err);
     const msg = err?.message || "Failed to cut clips.";
     return NextResponse.json({ error: msg }, { status: 500 });
   } finally {
-    if (inputPath) {
-      try { fs.unlinkSync(inputPath); } catch {}
-    }
+    try { if (inputPath && fs.existsSync(inputPath)) fs.unlinkSync(inputPath); } catch {}
+    try { if (outputPath && fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch {}
   }
 }

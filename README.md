@@ -35,16 +35,16 @@ Open http://localhost:3000
 
 - The frontend is a Next.js app (`app/page.js`).
 - Cutting is handled by a Next.js API route (`app/api/cut/route.js`).
+- The frontend sends one cut request per clip; the API returns the cut MP4 directly (no shared server storage needed).
 - For local files, the video is uploaded and cut directly.
-- For YouTube links, the server downloads the video first, then cuts the requested clips.
-- Generated clips are saved under `jobs/<job_id>/` and served through `app/api/jobs/[...path]/route.js`.
+- For YouTube links, the server downloads the video first, then cuts the requested clip.
 
 ## Hosting note (important)
 
-YouTube may block video downloads from server IPs on some hosts (including Render/Vercel). If a YouTube link fails on a hosted deployment, upload the video file directly instead. Local file uploads work normally.
+- YouTube may block video downloads from server IPs on some hosts (including Render/Vercel). If a YouTube link fails on a hosted deployment, upload the video file directly instead.
+- Serverless hosts (like Vercel) have function time/size limits. Large videos or long clips may fail on serverless plans. For the most reliable results, run locally or host on a Node server with ffmpeg available.
 
 ## Notes
 
-- Generated clips are saved under the local `jobs/` folder.
 - For best results use common video formats (mp4/mov/webm).
 - Very large uploads may take longer to process depending on your machine/host limits.
