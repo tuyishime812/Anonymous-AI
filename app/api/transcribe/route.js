@@ -58,6 +58,65 @@ function cleanText(text) {
     .trim();
 }
 
+async function readWavAsFloat32(filePath) {
+  // Read a PCM WAV (16-bit or 32-bit float) and return mono Float32Array at the file's sample rate.
+  const buf = fs.readFileSync(filePath);
+  if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") {
+    throw new Error("Invalid WAV audio.");
+  }
+  let offset = 12;
+  let fmt = null;
+  let dataOffset = -1;
+  let dataSize = 0;
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString("ascii", offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    const chunkStart = offset + 8;
+    if (id === "fmt ") {
+      fmt = {
+        audioFormat: buf.readUInt16LE(chunkStart),
+        numChannels: buf.readUInt16LE(chunkStart + 2),
+        sampleRate: buf.readUInt32LE(chunkStart + 4),
+        bitsPerSample: buf.readUInt16LE(chunkStart + 14),
+      };
+    } else if (id === "data") {
+      dataOffset = chunkStart;
+      dataSize = size;
+      break;
+    }
+    offset = chunkStart + size + (size % 2);
+  }
+  if (!fmt || dataOffset < 0) throw new Error("Invalid WAV audio (missing fmt/data).");
+  const { audioFormat, numChannels, sampleRate, bitsPerSample } = fmt;
+  const bytesPerSample = bitsPerSample / 8;
+  const frameCount = Math.floor(dataSize / (bytesPerSample * numChannels));
+  const out = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    let sample = 0;
+    // Mix down to mono by averaging channels
+    for (let ch = 0; ch < numChannels; ch++) {
+      const idx = dataOffset + (i * numChannels + ch) * bytesPerSample;
+      if (idx + bytesPerSample > buf.length) break;
+      let v = 0;
+      if (audioFormat === 3 && bitsPerSample === 32) {
+        v = buf.readFloatLE(idx);
+      } else if (audioFormat === 1 && bitsPerSample === 16) {
+        v = buf.readInt16LE(idx) / 32768;
+      } else if (audioFormat === 1 && bitsPerSample === 32) {
+        v = buf.readInt32LE(idx) / 2147483648;
+      } else if (audioFormat === 1 && bitsPerSample === 8) {
+        v = (buf.readUInt8(idx) - 128) / 128;
+      } else {
+        // Fallback: treat as 16-bit PCM
+        v = bitsPerSample === 16 ? buf.readInt16LE(idx) / 32768 : 0;
+      }
+      sample += v;
+    }
+    out[i] = sample / numChannels;
+  }
+  return { audio: out, sampling_rate: sampleRate };
+}
+
 function toCaptionChunks(output) {
   // transformers.js whisper returns { text, chunks: [{text, timestamp: [start, end]}] } when return_timestamps is set
   const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
@@ -155,7 +214,12 @@ export async function POST(request) {
       await run(ffmpeg, extractArgs);
     } catch (err) {
       const msg = err?.message || String(err);
-      if (msg.includes("ENOENT") || msg.toLowerCase().includes("not found")) {
+      const lower = msg.toLowerCase();
+      const ffmpegMissing =
+        (msg.includes("ENOENT") && lower.includes("ffmpeg")) ||
+        lower.includes("spawn ffmpeg enoent") ||
+        (lower.includes("not found") && lower.includes("ffmpeg"));
+      if (ffmpegMissing) {
         return NextResponse.json({ error: "ffmpeg was not found on the server." }, { status: 500 });
       }
       return NextResponse.json({ error: `Failed to extract audio: ${msg.slice(0, 400)}` }, { status: 500 });
@@ -171,10 +235,20 @@ export async function POST(request) {
       }, { status: 500 });
     }
 
+    // Read WAV and pass raw audio to the pipeline (Node has no AudioContext).
+    let audioInput;
+    try {
+      audioInput = await readWavAsFloat32(audioPath);
+    } catch (err) {
+      const msg = err?.message || String(err);
+      return NextResponse.json({ error: `Failed to read extracted audio: ${msg.slice(0, 300)}` }, { status: 500 });
+    }
+
     // Run transcription. chunk_length_s/stride_length_s give timestamps for long audio.
     let output;
     try {
-      output = await transcriber(audioPath, {
+      output = await transcriber(audioInput.audio, {
+        sampling_rate: audioInput.sampling_rate,
         chunk_length_s: 30,
         stride_length_s: 5,
         return_timestamps: true,

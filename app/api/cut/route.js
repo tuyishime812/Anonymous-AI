@@ -450,7 +450,12 @@ export async function POST(request) {
           // fall through to normal error
         }
       }
-      if (msg.includes("ENOENT") || msg.toLowerCase().includes("not found")) {
+      const lower = msg.toLowerCase();
+      const ffmpegMissing =
+        (msg.includes("ENOENT") && lower.includes("ffmpeg")) ||
+        lower.includes("spawn ffmpeg enoent") ||
+        (lower.includes("not found") && lower.includes("ffmpeg"));
+      if (ffmpegMissing) {
         return NextResponse.json({
           error: "ffmpeg was not found on the server. On Vercel, ffmpeg-static may not be available in serverless functions; use local hosting or a server with ffmpeg installed.",
         }, { status: 500 });
