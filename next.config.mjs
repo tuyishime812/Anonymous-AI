@@ -1,5 +1,9 @@
 ﻿/** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Keep heavy/native deps out of the Next.js bundler (used by /api/transcribe).
+  experimental: {
+    serverComponentsExternalPackages: ["@xenova/transformers", "onnxruntime-node", "sharp"],
+  },
   async headers() {
     return [
       {

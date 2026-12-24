@@ -43,7 +43,44 @@ function safeLabel(name) {
     .slice(0, 60) || "clip";
 }
 
+function parseSrt(text) {
+  // Very small SRT parser (handles basic hh:mm:ss,ms format)
+  const normalized = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (!normalized) return [];
+  const blocks = normalized.split(/\n\n+/);
+  const out = [];
+  for (const block of blocks) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    // find timing line
+    let timeLineIdx = lines.findIndex((l) => l.includes("-->"));
+    if (timeLineIdx === -1) continue;
+    const timeLine = lines[timeLineIdx];
+    const m = timeLine.match(/(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3}|\d{1,2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3}|\d{1,2}:\d{2}[,\.]\d{1,3})/);
+    if (!m) continue;
+    const start = parseSrtTime(m[1]);
+    const end = parseSrtTime(m[2]);
+    const textLines = lines.slice(timeLineIdx + 1);
+    const captionText = textLines.join(" ").replace(/<[^>]+>/g, "").trim();
+    if (!captionText || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    out.push({ id: uid(), start: toInputTime(start), end: toInputTime(end), text: captionText });
+  }
+  return out;
+}
+
+function parseSrtTime(v) {
+  const s = String(v).trim().replace(",", ".");
+  const parts = s.split(":");
+  if (parts.length === 3) return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1]);
+  return NaN;
+}
+
 const DEFAULT_CLIPS = [{ id: uid(), label: "Clip 1", start: "0:00", end: "0:30", selected: true }];
+
+const DEFAULT_CAPTIONS = [
+  { id: uid(), start: "0:00", end: "0:03", text: "Your caption goes here" },
+];
 
 export default function Home() {
   const [tab, setTab] = useState("file"); // file | url
@@ -59,11 +96,23 @@ export default function Home() {
   const [error, setError] = useState("");
   const [results, setResults] = useState([]);
   const [toast, setToast] = useState("");
+
+  // Captions (CapCut-style burned-in subtitles)
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionStyle, setCaptionStyle] = useState("capcut"); // capcut | clean | yellow | boxed | neon | impact | subtitle
+  const [captionFont, setCaptionFont] = useState("Arial");
+  const [captionFontSize, setCaptionFontSize] = useState("52");
+  const [captionPosition, setCaptionPosition] = useState("bottom"); // bottom | middle | top
+  const [captions, setCaptions] = useState(DEFAULT_CAPTIONS);
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcribeMsg, setTranscribeMsg] = useState("");
+
   const videoRef = useRef(null);
   const toastTimer = useRef(null);
   const ffmpegRef = useRef(null);
   const ffmpegLoadingRef = useRef(null);
   const clipLengthRef = useRef("30");
+  const srtInputRef = useRef(null);
 
   useEffect(() => {
     return () => {
@@ -122,8 +171,6 @@ export default function Home() {
     const d = e.currentTarget.duration;
     if (Number.isFinite(d)) {
       setDuration(d);
-      // Auto-generate all clips for local video so the user can pick.
-      // For long videos, pick a sensible default length to keep the workspace fast.
       let autoLen = parseFloat(clipLengthRef.current) || 30;
       if (d > 20 * 60 && autoLen < 60) autoLen = 60;
       if (d > 60 * 60 && autoLen < 90) autoLen = 90;
@@ -204,6 +251,110 @@ export default function Home() {
     setClips((prev) => prev.map((c) => ({ ...c, selected: checked })));
   }
 
+  // ---------- Captions ----------
+  function addCaption() {
+    setCaptions((prev) => {
+      const last = prev[prev.length - 1];
+      const lastEnd = last ? parseTime(last.end) : 0;
+      const start = Number.isFinite(lastEnd) ? lastEnd : 0;
+      const end = start + 3;
+      return [...prev, { id: uid(), start: toInputTime(start), end: toInputTime(end), text: "" }];
+    });
+  }
+
+  function updateCaption(id, patch) {
+    setCaptions((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  }
+
+  function removeCaption(id) {
+    setCaptions((prev) => (prev.length === 1 ? prev : prev.filter((c) => c.id !== id)));
+  }
+
+  function setCaptionFromPreview(id, which) {
+    const v = videoRef.current;
+    if (!v) return;
+    updateCaption(id, { [which]: toInputTime(v.currentTime) });
+  }
+
+  function clearCaptions() {
+    setCaptions([{ id: uid(), start: "0:00", end: "0:03", text: "" }]);
+  }
+
+  async function onImportSrt(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const parsed = parseSrt(text);
+      if (parsed.length === 0) {
+        setError("Could not find any captions in that SRT file.");
+        return;
+      }
+      setCaptions(parsed);
+      setCaptionsEnabled(true);
+      setError("");
+      showToast(`Imported ${parsed.length} captions`);
+    } catch (err) {
+      setError("Failed to read the SRT file.");
+    }
+  }
+
+  function getActiveCaptions() {
+    if (!captionsEnabled) return [];
+    return captions
+      .map((c) => ({
+        start: parseTime(c.start),
+        end: parseTime(c.end),
+        text: String(c.text || "").trim(),
+      }))
+      .filter((c) => c.text && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+      .sort((a, b) => a.start - b.start);
+  }
+
+  async function autoGenerateCaptions() {
+    if (transcribing || busy) return;
+    if (tab !== "file" || !file) {
+      setError("Auto-generate captions works with a local video file. Upload a local video first.");
+      return;
+    }
+    setError("");
+    setTranscribeMsg("Preparing audio for transcription...");
+    setTranscribing(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      setTranscribeMsg("Transcribing English speech (first run may download the model)...");
+      const res = await fetch("/api/transcribe", { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `Transcription failed (${res.status})`);
+      }
+      const next = Array.isArray(data.captions) ? data.captions : [];
+      if (next.length === 0) {
+        throw new Error("No captions were detected.");
+      }
+      const mapped = next.map((c) => ({
+        id: uid(),
+        start: toInputTime(Number(c.start) || 0),
+        end: toInputTime(Number(c.end) || 0),
+        text: String(c.text || "").trim(),
+      })).filter((c) => c.text);
+      if (mapped.length === 0) throw new Error("No captions were detected.");
+      setCaptions(mapped);
+      setCaptionsEnabled(true);
+      setTranscribeMsg("");
+      showToast(`Generated ${mapped.length} captions`);
+    } catch (err) {
+      console.error(err);
+      setError(err?.message || "Failed to auto-generate captions.");
+      setTranscribeMsg("");
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
+  // ---------- FFmpeg (browser) ----------
   async function ensureFfmpeg() {
     if (ffmpegRef.current) return ffmpegRef.current;
     if (ffmpegLoadingRef.current) return ffmpegLoadingRef.current;
@@ -282,17 +433,29 @@ export default function Home() {
     return out;
   }
 
-  async function cutYoutubeClips(prepared) {
+  async function cutServerClips(prepared, { useFile = false } = {}) {
     const out = [];
+    const activeCaptions = getActiveCaptions();
     for (let i = 0; i < prepared.length; i++) {
       const p = prepared[i];
-      setProgress(`Cutting clip ${i + 1} of ${prepared.length}...`);
+      setProgress(`Cutting clip ${i + 1} of ${prepared.length}${activeCaptions.length ? " (with captions)..." : "..."}`);
       const fd = new FormData();
-      fd.append("youtube_url", youtubeUrl.trim());
+      if (useFile) {
+        fd.append("file", file);
+      } else {
+        fd.append("youtube_url", youtubeUrl.trim());
+      }
       fd.append("start", String(p.start));
       fd.append("end", String(p.end));
       fd.append("label", p.label);
       fd.append("format", format);
+      if (activeCaptions.length > 0) {
+        fd.append("caption_style", captionStyle);
+        fd.append("caption_font", captionFont);
+        fd.append("caption_font_size", String(captionFontSize || ""));
+        fd.append("caption_position", captionPosition);
+        fd.append("captions_json", JSON.stringify(activeCaptions));
+      }
 
       const res = await fetch("/api/cut", { method: "POST", body: fd });
       const contentType = res.headers.get("content-type") || "";
@@ -306,6 +469,11 @@ export default function Home() {
           if (text) message = text.slice(0, 300);
         }
         throw new Error(message);
+      }
+
+      const captionWarning = res.headers.get("x-captions-warning");
+      if (captionWarning) {
+        setError(captionWarning);
       }
 
       const blob = await res.blob();
@@ -382,9 +550,25 @@ export default function Home() {
       });
     }
 
+    const activeCaptions = getActiveCaptions();
+    if (captionsEnabled && activeCaptions.length === 0) {
+      setError("Captions are enabled, but no valid caption lines were found. Add at least one caption (with text and valid times), or turn captions off.");
+      return;
+    }
+
     setBusy(true);
     try {
-      const out = tab === "file" ? await cutLocalClips(prepared) : await cutYoutubeClips(prepared);
+      let out;
+      if (tab === "file") {
+        // Browser ffmpeg.wasm can't reliably burn styled captions (no libass). Use server when captions are on.
+        if (activeCaptions.length > 0) {
+          out = await cutServerClips(prepared, { useFile: true });
+        } else {
+          out = await cutLocalClips(prepared);
+        }
+      } else {
+        out = await cutServerClips(prepared, { useFile: false });
+      }
       setProgress("");
       showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
     } catch (err) {
@@ -420,6 +604,8 @@ export default function Home() {
     }, 0);
   }, [clips]);
 
+  const activeCaptionCount = useMemo(() => getActiveCaptions().length, [captionsEnabled, captions]);
+
   return (
     <>
       <nav>
@@ -444,8 +630,8 @@ export default function Home() {
             <p className="eyebrow">Anonymous AI</p>
             <h1>Create clean clips from any video.</h1>
             <p className="lead">
-              A focused workspace for turning long videos into polished, share-ready clips. Upload your footage,
-              define the segments that matter, and export with precision.
+              A focused local-video workspace for turning long footage into polished, share-ready clips.
+              Cut the moments that matter, auto-generate English subtitles, style them like CapCut, and export with precision.
             </p>
           </div>
         </section>
@@ -454,8 +640,8 @@ export default function Home() {
           <div className="card panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">1. Choose a video</h2>
-                <p className="panel-sub">Use a local file for the most reliable results.</p>
+                <h2 className="panel-title">1. Choose a local video</h2>
+                <p className="panel-sub">Upload a video from your device. Local files work best (and support auto captions).</p>
               </div>
               {duration !== null && <span className="badge">Duration: {fmtSec(duration)}</span>}
             </div>
@@ -475,7 +661,7 @@ export default function Home() {
                   {file ? file.name : "Choose a video file"}
                 </label>
                 <input id="video-file" type="file" accept="video/*" className="hidden" onChange={onFileChange} />
-                <p className="hint">Local files are cut in your browser for speed and reliability.</p>
+                <p className="hint">Local files are cut in your browser for speed. If captions are enabled, the clip is rendered on the server so captions can be burned in cleanly.</p>
               </>
             ) : (
               <div>
@@ -487,7 +673,7 @@ export default function Home() {
                   aria-label="YouTube link"
                 />
                 <p className="hint">
-                  Note: some hosts (including Vercel/Render) may block YouTube downloads. If a link fails, download the video and use “Upload file”.
+                  Note: some hosts (including Vercel/Render) may block YouTube downloads. If a link fails, download the video and use "Upload file".
                 </p>
               </div>
             )}
@@ -581,10 +767,10 @@ export default function Home() {
                       {(() => {
                         const s = parseTime(c.start);
                         const e = parseTime(c.end);
-                        return Number.isFinite(s) && Number.isFinite(e) && e > s ? fmtSec(e - s) : "—";
+                        return Number.isFinite(s) && Number.isFinite(e) && e > s ? fmtSec(e - s) : "-";
                       })()}
                     </span>
-                    <button type="button" className="icon-btn" onClick={() => removeClip(c.id)} disabled={busy || clips.length === 1} aria-label={`Remove clip ${idx + 1}`} title="Remove">×</button>
+                    <button type="button" className="icon-btn" onClick={() => removeClip(c.id)} disabled={busy || clips.length === 1} aria-label={`Remove clip ${idx + 1}`} title="Remove">x</button>
                   </div>
                 </div>
               ))}
@@ -602,6 +788,12 @@ export default function Home() {
                 <span>{clips.filter((c) => c.selected !== false).length} selected</span>
                 <span className="dot-sep">•</span>
                 <span>{fmtSec(totalSelected)} total</span>
+                {captionsEnabled && (
+                  <>
+                    <span className="dot-sep">•</span>
+                    <span>{activeCaptionCount} caption{activeCaptionCount === 1 ? "" : "s"}</span>
+                  </>
+                )}
               </div>
               <button type="button" className="go" onClick={cutClips} disabled={busy}>
                 {busy ? "Cutting..." : `Cut ${clips.filter((c) => c.selected !== false).length} clip${clips.filter((c) => c.selected !== false).length === 1 ? "" : "s"}`}
@@ -610,6 +802,119 @@ export default function Home() {
 
             {progress && <p className="hint" style={{ marginTop: 12 }}>{progress}</p>}
             <p className="err" role="alert">{error}</p>
+          </div>
+
+          <div className="card panel">
+            <div className="panel-head">
+              <div>
+                <h2 className="panel-title">3. Captions (CapCut style)</h2>
+                <p className="panel-sub">Burn subtitles into your clips. Captions are matched by time and applied to each clip automatically.</p>
+              </div>
+              <div className="panel-actions">
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={captionsEnabled}
+                    onChange={(e) => setCaptionsEnabled(e.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>{captionsEnabled ? "Captions on" : "Captions off"}</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="auto-clips card-sub caption-controls">
+              <div className="auto-clips-left">
+                <strong className="auto-title">Auto captions (English)</strong>
+                <span className="panel-sub">Generate subtitles from your local video&apos;s speech, then edit them.</span>
+              </div>
+              <div className="auto-clips-controls">
+                <button type="button" className="go small" onClick={autoGenerateCaptions} disabled={busy || transcribing || tab !== "file" || !file}>
+                  {transcribing ? "Generating..." : "Auto-generate captions"}
+                </button>
+                <button type="button" className="sec small" onClick={() => srtInputRef.current?.click()} disabled={busy || transcribing}>Import SRT</button>
+                <button type="button" className="sec small" onClick={addCaption} disabled={busy || transcribing}>+ Add caption</button>
+                <button type="button" className="sec small" onClick={clearCaptions} disabled={busy || transcribing}>Clear</button>
+                <input ref={srtInputRef} type="file" accept=".srt,text/plain" className="hidden" onChange={onImportSrt} />
+              </div>
+            </div>
+
+            {transcribeMsg && <p className="hint" style={{ marginTop: 0, marginBottom: 12 }}>{transcribeMsg}</p>}
+
+            <div className="caption-style-grid">
+              <label className="field">
+                <span>Style</span>
+                <select value={captionStyle} onChange={(e) => setCaptionStyle(e.target.value)} disabled={busy || transcribing}>
+                  <option value="capcut">CapCut Bold (white)</option>
+                  <option value="yellow">Pop Yellow</option>
+                  <option value="boxed">Boxed (highlight)</option>
+                  <option value="neon">Neon Green</option>
+                  <option value="impact">Impact (big)</option>
+                  <option value="subtitle">Classic Subtitle</option>
+                  <option value="clean">Clean</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Font</span>
+                <select value={captionFont} onChange={(e) => setCaptionFont(e.target.value)} disabled={busy || transcribing}>
+                  <option value="Arial">Arial</option>
+                  <option value="Impact">Impact</option>
+                  <option value="Verdana">Verdana</option>
+                  <option value="Georgia">Georgia</option>
+                  <option value="Trebuchet MS">Trebuchet MS</option>
+                  <option value="Tahoma">Tahoma</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Font size</span>
+                <input type="number" min="24" max="96" value={captionFontSize} onChange={(e) => setCaptionFontSize(e.target.value)} disabled={busy || transcribing} />
+              </label>
+              <label className="field">
+                <span>Position</span>
+                <select value={captionPosition} onChange={(e) => setCaptionPosition(e.target.value)} disabled={busy || transcribing}>
+                  <option value="bottom">Bottom</option>
+                  <option value="middle">Middle</option>
+                  <option value="top">Top</option>
+                </select>
+              </label>
+            </div>
+
+            <p className="hint" style={{ marginTop: 10, marginBottom: 12 }}>
+              Tip: for local English videos, click <strong>Auto-generate captions</strong> to pull the spoken words as subtitles, then edit timing/text. Use the preview to set exact times.
+            </p>
+
+            <div className="caption-list">
+              {captions.map((c, idx) => (
+                <div className="caption-row" key={c.id}>
+                  <span className="clip-row-index">{idx + 1}</span>
+                  <label className="field caption-time">
+                    <span>Start</span>
+                    <div className="time-input">
+                      <input type="text" value={c.start} onChange={(e) => updateCaption(c.id, { start: e.target.value })} placeholder="0:00" disabled={busy} />
+                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "start")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                    </div>
+                  </label>
+                  <label className="field caption-time">
+                    <span>End</span>
+                    <div className="time-input">
+                      <input type="text" value={c.end} onChange={(e) => updateCaption(c.id, { end: e.target.value })} placeholder="0:03" disabled={busy} />
+                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "end")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                    </div>
+                  </label>
+                  <label className="field caption-text">
+                    <span>Caption text</span>
+                    <input type="text" value={c.text} onChange={(e) => updateCaption(c.id, { text: e.target.value })} placeholder="Type what should appear on screen..." disabled={busy} />
+                  </label>
+                  <div className="clip-row-end">
+                    <button type="button" className="icon-btn" onClick={() => removeCaption(c.id)} disabled={busy || captions.length === 1} aria-label={`Remove caption ${idx + 1}`} title="Remove">x</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {captionsEnabled && tab === "file" && (
+              <p className="hint">When captions are on, local clips are rendered on the server (so the captions can be burned in). This may take a bit longer for large files.</p>
+            )}
           </div>
         </section>
 
