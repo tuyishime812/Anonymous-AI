@@ -83,9 +83,7 @@ const DEFAULT_CAPTIONS = [
 ];
 
 export default function Home() {
-  const [tab, setTab] = useState("file"); // file | url
   const [file, setFile] = useState(null);
-  const [youtubeUrl, setYoutubeUrl] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [duration, setDuration] = useState(null);
   const [clips, setClips] = useState(DEFAULT_CLIPS);
@@ -216,7 +214,7 @@ export default function Home() {
 
   function splitEvenly() {
     if (!Number.isFinite(duration) || duration <= 0) {
-      setError("Load a local video file first so its duration is known (for YouTube links, set times manually).");
+      setError("Load a local video file first so its duration is known.");
       return;
     }
     const countStr = window.prompt("How many equal clips do you want?", "4");
@@ -314,8 +312,8 @@ export default function Home() {
 
   async function autoGenerateCaptions() {
     if (transcribing || busy) return;
-    if (tab !== "file" || !file) {
-      setError("Auto-generate captions works with a local video file. Upload a local video first.");
+    if (!file) {
+      setError("Upload a local video file first to auto-generate captions.");
       return;
     }
     setError("");
@@ -434,18 +432,14 @@ export default function Home() {
     return out;
   }
 
-  async function cutServerClips(prepared, { useFile = false } = {}) {
+  async function cutServerClips(prepared) {
     const out = [];
     const activeCaptions = getActiveCaptions();
     for (let i = 0; i < prepared.length; i++) {
       const p = prepared[i];
       setProgress(`Cutting clip ${i + 1} of ${prepared.length}${activeCaptions.length ? " (with captions)..." : "..."}`);
       const fd = new FormData();
-      if (useFile) {
-        fd.append("file", file);
-      } else {
-        fd.append("youtube_url", youtubeUrl.trim());
-      }
+      fd.append("file", file);
       fd.append("start", String(p.start));
       fd.append("end", String(p.end));
       fd.append("label", p.label);
@@ -502,16 +496,9 @@ export default function Home() {
       return [];
     });
 
-    if (tab === "file" && !file) {
-      setError("Choose a video file first.");
+    if (!file) {
+      setError("Choose a local video file first.");
       return;
-    }
-    if (tab === "url") {
-      const trimmed = youtubeUrl.trim();
-      if (!/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(trimmed)) {
-        setError("Paste a valid YouTube link (for example: https://youtube.com/watch?v=...).");
-        return;
-      }
     }
     if (clips.length === 0) {
       setError("Add at least one clip.");
@@ -560,15 +547,11 @@ export default function Home() {
     setBusy(true);
     try {
       let out;
-      if (tab === "file") {
-        // Browser ffmpeg.wasm can't reliably burn styled captions (no libass). Use server when captions are on.
-        if (activeCaptions.length > 0) {
-          out = await cutServerClips(prepared, { useFile: true });
-        } else {
-          out = await cutLocalClips(prepared);
-        }
+      // Browser ffmpeg.wasm can't reliably burn styled captions (no libass). Use server when captions are on.
+      if (activeCaptions.length > 0) {
+        out = await cutServerClips(prepared);
       } else {
-        out = await cutServerClips(prepared, { useFile: false });
+        out = await cutLocalClips(prepared);
       }
       setProgress("");
       showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
@@ -647,39 +630,13 @@ export default function Home() {
               {duration !== null && <span className="badge">Duration: {fmtSec(duration)}</span>}
             </div>
 
-            <div className="tabs" role="tablist" aria-label="Video source">
-              <button type="button" role="tab" aria-selected={tab === "file"} onClick={() => { setTab("file"); setError(""); }}>
-                Upload file
-              </button>
-              <button type="button" role="tab" aria-selected={tab === "url"} onClick={() => { setTab("url"); setError(""); }}>
-                YouTube link
-              </button>
-            </div>
+            <label className="drop" htmlFor="video-file">
+              {file ? file.name : "Choose a video file"}
+            </label>
+            <input id="video-file" type="file" accept="video/*" className="hidden" onChange={onFileChange} />
+            <p className="hint">Local files only. Cutting runs on your system (browser ffmpeg). If captions are enabled, the clip is rendered locally on the server so captions can be burned in cleanly.</p>
 
-            {tab === "file" ? (
-              <>
-                <label className="drop" htmlFor="video-file">
-                  {file ? file.name : "Choose a video file"}
-                </label>
-                <input id="video-file" type="file" accept="video/*" className="hidden" onChange={onFileChange} />
-                <p className="hint">Local files are cut in your browser for speed. If captions are enabled, the clip is rendered on the server so captions can be burned in cleanly.</p>
-              </>
-            ) : (
-              <div>
-                <input
-                  type="url"
-                  value={youtubeUrl}
-                  onChange={(e) => { setYoutubeUrl(e.target.value); setError(""); }}
-                  placeholder="https://youtube.com/watch?v=..."
-                  aria-label="YouTube link"
-                />
-                <p className="hint">
-                  Note: some hosts (including Vercel/Render) may block YouTube downloads. If a link fails, download the video and use "Upload file".
-                </p>
-              </div>
-            )}
-
-            {tab === "file" && videoUrl && (
+            {videoUrl && (
               <div className="preview-wrap">
                 <video ref={videoRef} className="preview-video" src={videoUrl} controls preload="metadata" onLoadedMetadata={onLoadedMetadata} />
               </div>
@@ -753,14 +710,14 @@ export default function Home() {
                     <span>Start</span>
                     <div className="time-input">
                       <input type="text" value={c.start} onChange={(e) => updateClip(c.id, { start: e.target.value })} placeholder="0:00" disabled={busy} />
-                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "start")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "start")} disabled={busy || !videoUrl} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <label className="field">
                     <span>End</span>
                     <div className="time-input">
                       <input type="text" value={c.end} onChange={(e) => updateClip(c.id, { end: e.target.value })} placeholder="0:30" disabled={busy} />
-                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "end")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                      <button type="button" className="mini" onClick={() => setClipFromPreview(c.id, "end")} disabled={busy || !videoUrl} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <div className="clip-row-end">
@@ -830,7 +787,7 @@ export default function Home() {
                 <span className="panel-sub">Generate subtitles from your local video&apos;s speech, then edit them.</span>
               </div>
               <div className="auto-clips-controls">
-                <button type="button" className="go small" onClick={autoGenerateCaptions} disabled={busy || transcribing || tab !== "file" || !file}>
+                <button type="button" className="go small" onClick={autoGenerateCaptions} disabled={busy || transcribing || !file}>
                   {transcribing ? "Generating..." : "Auto-generate captions"}
                 </button>
                 <button type="button" className="sec small" onClick={() => srtInputRef.current?.click()} disabled={busy || transcribing}>Import SRT</button>
@@ -892,14 +849,14 @@ export default function Home() {
                     <span>Start</span>
                     <div className="time-input">
                       <input type="text" value={c.start} onChange={(e) => updateCaption(c.id, { start: e.target.value })} placeholder="0:00" disabled={busy} />
-                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "start")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "start")} disabled={busy || !videoUrl} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <label className="field caption-time">
                     <span>End</span>
                     <div className="time-input">
                       <input type="text" value={c.end} onChange={(e) => updateCaption(c.id, { end: e.target.value })} placeholder="0:03" disabled={busy} />
-                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "end")} disabled={busy || !videoUrl || tab !== "file"} title="Use current video time">Use time</button>
+                      <button type="button" className="mini" onClick={() => setCaptionFromPreview(c.id, "end")} disabled={busy || !videoUrl} title="Use current video time">Use time</button>
                     </div>
                   </label>
                   <label className="field caption-text">
@@ -913,7 +870,7 @@ export default function Home() {
               ))}
             </div>
 
-            {captionsEnabled && tab === "file" && (
+            {captionsEnabled && (
               <p className="hint">When captions are on, local clips are rendered on the server (so the captions can be burned in). This may take a bit longer for large files.</p>
             )}
           </div>

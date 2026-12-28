@@ -4,9 +4,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
-import { pipeline } from "stream/promises";
 import ffmpegStatic from "ffmpeg-static";
-import { Ytdl } from "@distube/ytdl-core";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -51,44 +49,7 @@ function parseTime(value) {
   return NaN;
 }
 
-function isYoutubeUrl(value) {
-  return /^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(String(value || "").trim());
-}
-
-async function downloadYoutube(url, destPath) {
-  const yt = new Ytdl();
-  let info;
-  try {
-    info = await yt.getInfo(url);
-  } catch (err) {
-    const msg = err?.message || String(err);
-    if (/410|403|429|Sign in|unavailable|blocked/i.test(msg)) {
-      throw new Error(
-        "Could not download this YouTube video from the server. YouTube often blocks server IPs on hosts like Render/Vercel. Download the video yourself and use the file upload option instead."
-      );
-    }
-    throw new Error(`Could not fetch YouTube video info: ${msg.slice(0, 300)}`);
-  }
-
-  try {
-    // Prefer mp4 with both audio+video; fall back to any muxed format.
-    let stream;
-    try {
-      stream = yt.download(info, { filter: (f) => f.hasVideo && f.hasAudio && f.container === "mp4" });
-    } catch {
-      stream = yt.download(info, { filter: (f) => f.hasVideo && f.hasAudio });
-    }
-    await pipeline(stream, fs.createWriteStream(destPath));
-  } catch (err) {
-    const msg = err?.message || String(err);
-    if (/410|403|429|Sign in|unavailable|blocked/i.test(msg)) {
-      throw new Error(
-        "YouTube blocked the download from this server (common on Render/Vercel). Please download the video yourself and use the file upload option instead."
-      );
-    }
-    throw new Error(`Failed to download YouTube video: ${msg.slice(0, 300)}`);
-  }
-}
+// Local-file-only: YouTube/link downloading intentionally removed.
 
 function assTime(sec) {
   const s = Math.max(0, sec);
@@ -323,7 +284,6 @@ export async function POST(request) {
   try {
     const form = await request.formData();
     const file = form.get("file");
-    const youtubeUrl = String(form.get("youtube_url") || "").trim();
     const format = String(form.get("format") || "original");
     const start = parseTime(form.get("start"));
     const end = parseTime(form.get("end"));
@@ -353,22 +313,21 @@ export async function POST(request) {
     const jobId = crypto.randomUUID();
     const tmp = os.tmpdir();
 
-    if (youtubeUrl) {
-      if (!isYoutubeUrl(youtubeUrl)) {
-        return NextResponse.json({ error: "Please enter a valid YouTube link." }, { status: 400 });
-      }
-      inputPath = path.join(tmp, `clipper-input-${jobId}.mp4`);
-      await downloadYoutube(youtubeUrl, inputPath);
-    } else if (file && typeof file !== "string") {
+    if (file && typeof file !== "string") {
       const originalName = file.name || "upload.mp4";
       const ext = path.extname(originalName) || ".mp4";
       // Basic guard: only allow common video extensions to avoid odd inputs.
       const safeExt = /^\.[a-zA-Z0-9]{2,5}$/.test(ext) ? ext.toLowerCase() : ".mp4";
       inputPath = path.join(tmp, `clipper-input-${jobId}${safeExt}`);
       const buffer = Buffer.from(await file.arrayBuffer());
+      // Basic size guard for server-side rendering
+      const maxBytes = 1024 * 1024 * 1024; // 1GB
+      if (buffer.length > maxBytes) {
+        return NextResponse.json({ error: "File is too large for server-side cutting." }, { status: 413 });
+      }
       fs.writeFileSync(inputPath, buffer);
     } else {
-      return NextResponse.json({ error: "Upload a video file or paste a YouTube link." }, { status: 400 });
+      return NextResponse.json({ error: "Upload a local video file." }, { status: 400 });
     }
 
     outputPath = path.join(tmp, `clipper-out-${jobId}-${label}.mp4`);
