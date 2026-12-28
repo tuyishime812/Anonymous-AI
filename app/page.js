@@ -97,9 +97,9 @@ export default function Home() {
   const [results, setResults] = useState([]);
   const [toast, setToast] = useState("");
 
-  // Captions (CapCut-style burned-in subtitles)
+  // Captions (burned-in subtitles)
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
-  const [captionStyle, setCaptionStyle] = useState("capcut"); // capcut | clean | yellow | boxed | neon | impact | subtitle
+  const [captionStyle, setCaptionStyle] = useState("bold"); // bold | clean | yellow | boxed | neon | impact | subtitle
   const [captionFont, setCaptionFont] = useState("Arial");
   const [captionFontSize, setCaptionFontSize] = useState("52");
   const [captionPosition, setCaptionPosition] = useState("bottom"); // bottom | middle | top
@@ -324,7 +324,7 @@ export default function Home() {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      setTranscribeMsg("Transcribing English speech (first run may download the model)...");
+      setTranscribeMsg("Transcribing audio (using Groq if configured, otherwise local Whisper)...");
       const res = await fetch("/api/transcribe", { method: "POST", body: fd });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -361,8 +361,9 @@ export default function Home() {
 
     ffmpegLoadingRef.current = (async () => {
       setProgress("Loading video engine...");
-      const { FFmpeg } = await import("@ffmpeg/ffmpeg");
-      const { toBlobURL } = await import("@ffmpeg/util");
+      // Load from CDN at runtime to avoid Next.js bundling/chunk-load timeouts for this large ESM dep.
+      const { FFmpeg } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js");
+      const { toBlobURL } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/util@0.12.1/dist/esm/index.js");
       const ffmpeg = new FFmpeg();
       ffmpeg.on("log", () => {});
       const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
@@ -385,7 +386,7 @@ export default function Home() {
 
   async function cutLocalClips(prepared) {
     const ffmpeg = await ensureFfmpeg();
-    const { fetchFile } = await import("@ffmpeg/util");
+    const { fetchFile } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/util@0.12.1/dist/esm/index.js");
     const ext = (file.name?.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "") || "mp4";
     const inputName = `input.${ext}`;
 
@@ -631,7 +632,7 @@ export default function Home() {
             <h1>Create clean clips from any video.</h1>
             <p className="lead">
               A focused local-video workspace for turning long footage into polished, share-ready clips.
-              Cut the moments that matter, auto-generate English subtitles, style them like CapCut, and export with precision.
+              Cut the moments that matter, auto-generate English subtitles, style them, and export with precision.
             </p>
           </div>
         </section>
@@ -807,7 +808,7 @@ export default function Home() {
           <div className="card panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">3. Captions (CapCut style)</h2>
+                <h2 className="panel-title">3. Captions</h2>
                 <p className="panel-sub">Burn subtitles into your clips. Captions are matched by time and applied to each clip automatically.</p>
               </div>
               <div className="panel-actions">
@@ -845,7 +846,7 @@ export default function Home() {
               <label className="field">
                 <span>Style</span>
                 <select value={captionStyle} onChange={(e) => setCaptionStyle(e.target.value)} disabled={busy || transcribing}>
-                  <option value="capcut">CapCut Bold (white)</option>
+                  <option value="bold">Bold (white)</option>
                   <option value="yellow">Pop Yellow</option>
                   <option value="boxed">Boxed (highlight)</option>
                   <option value="neon">Neon Green</option>

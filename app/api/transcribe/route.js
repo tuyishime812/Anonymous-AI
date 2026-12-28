@@ -52,6 +52,56 @@ async function getTranscriber() {
   return transcriberPromise;
 }
 
+async function transcribeWithGroq(audioPath) {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) return null;
+
+  const model = process.env.GROQ_TRANSCRIBE_MODEL || "whisper-large-v3-turbo";
+  const audio = fs.readFileSync(audioPath);
+  const form = new FormData();
+  form.append("file", new Blob([audio], { type: "audio/wav" }), "audio.wav");
+  form.append("model", model);
+  form.append("response_format", "verbose_json");
+  form.append("timestamp_granularities[]", "segment");
+  // language can be set via env; default to English for this project
+  const language = process.env.GROQ_TRANSCRIBE_LANGUAGE || "en";
+  if (language) form.append("language", language);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 120000);
+  let res;
+  try {
+    res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data?.error?.message || data?.error || `Groq transcription failed (${res.status})`;
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+
+  const segments = Array.isArray(data?.segments) ? data.segments : [];
+  if (segments.length > 0) {
+    return {
+      chunks: segments.map((s) => ({
+        text: s.text || "",
+        timestamp: [Number(s.start), Number(s.end)],
+      })),
+      text: data?.text || "",
+    };
+  }
+
+  // Fallback: some responses may only include text
+  return { text: data?.text || "", chunks: [] };
+}
+
 function cleanText(text) {
   return String(text || "")
     .replace(/\s+/g, " ")
@@ -143,7 +193,7 @@ function toCaptionChunks(output) {
     if (text) out.push({ start: 0, end: 5, text });
   }
 
-  // Merge tiny fragments into readable captions (CapCut-like short lines)
+  // Merge tiny fragments into readable short subtitle lines
   const merged = [];
   const MAX_CHARS = 70;
   const MAX_DUR = 6;
@@ -225,38 +275,49 @@ export async function POST(request) {
       return NextResponse.json({ error: `Failed to extract audio: ${msg.slice(0, 400)}` }, { status: 500 });
     }
 
-    let transcriber;
-    try {
-      transcriber = await getTranscriber();
-    } catch (err) {
-      const msg = err?.message || String(err);
-      return NextResponse.json({
-        error: `Could not load the speech-to-text model: ${msg.slice(0, 300)}. Make sure dependencies are installed and (on first run) the model can be downloaded.`,
-      }, { status: 500 });
-    }
-
-    // Read WAV and pass raw audio to the pipeline (Node has no AudioContext).
-    let audioInput;
-    try {
-      audioInput = await readWavAsFloat32(audioPath);
-    } catch (err) {
-      const msg = err?.message || String(err);
-      return NextResponse.json({ error: `Failed to read extracted audio: ${msg.slice(0, 300)}` }, { status: 500 });
-    }
-
-    // Run transcription. chunk_length_s/stride_length_s give timestamps for long audio.
+    // Prefer Groq (fast/accurate) when GROQ_API_KEY is configured; fall back to local Whisper.
     let output;
-    try {
-      output = await transcriber(audioInput.audio, {
-        sampling_rate: audioInput.sampling_rate,
-        chunk_length_s: 30,
-        stride_length_s: 5,
-        return_timestamps: true,
-        task: "transcribe",
-      });
-    } catch (err) {
-      const msg = err?.message || String(err);
-      return NextResponse.json({ error: `Transcription failed: ${msg.slice(0, 400)}` }, { status: 500 });
+    const useGroq = !!process.env.GROQ_API_KEY;
+    if (useGroq) {
+      try {
+        output = await transcribeWithGroq(audioPath);
+      } catch (err) {
+        const msg = err?.message || String(err);
+        return NextResponse.json({ error: `Groq transcription failed: ${msg.slice(0, 400)}` }, { status: 500 });
+      }
+    } else {
+      let transcriber;
+      try {
+        transcriber = await getTranscriber();
+      } catch (err) {
+        const msg = err?.message || String(err);
+        return NextResponse.json({
+          error: `Could not load the local speech-to-text model: ${msg.slice(0, 300)}. Install dependencies (and allow model download on first run), or set GROQ_API_KEY to use Groq.`,
+        }, { status: 500 });
+      }
+
+      // Read WAV and pass raw audio to the pipeline (Node has no AudioContext).
+      let audioInput;
+      try {
+        audioInput = await readWavAsFloat32(audioPath);
+      } catch (err) {
+        const msg = err?.message || String(err);
+        return NextResponse.json({ error: `Failed to read extracted audio: ${msg.slice(0, 300)}` }, { status: 500 });
+      }
+
+      // Run transcription. chunk_length_s/stride_length_s give timestamps for long audio.
+      try {
+        output = await transcriber(audioInput.audio, {
+          sampling_rate: audioInput.sampling_rate,
+          chunk_length_s: 30,
+          stride_length_s: 5,
+          return_timestamps: true,
+          task: "transcribe",
+        });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        return NextResponse.json({ error: `Transcription failed: ${msg.slice(0, 400)}` }, { status: 500 });
+      }
     }
 
     const captions = toCaptionChunks(output);

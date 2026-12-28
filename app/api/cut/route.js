@@ -117,7 +117,21 @@ function normalizeCaptionText(text) {
 
 function getCaptionStylePreset(name) {
   const presets = {
-    capcut: {
+    bold: {
+      fontName: "Arial",
+      fontSize: 52,
+      primary: "&H00FFFFFF",
+      outline: "&H00000000",
+      back: "&H80000000",
+      bold: -1,
+      italic: 0,
+      outlineWidth: 3,
+      shadow: 1,
+      alignment: 2, // bottom-center
+      marginV: 70,
+      borderStyle: 1,
+    },
+    capcut: { // legacy alias
       fontName: "Arial",
       fontSize: 52,
       primary: "&H00FFFFFF",
@@ -216,7 +230,7 @@ function getCaptionStylePreset(name) {
       borderStyle: 1,
     },
   };
-  return presets[name] || presets.capcut;
+  return presets[name] || presets.bold;
 }
 
 function resolveCaptionStyle(styleName, options = {}) {
@@ -314,7 +328,7 @@ export async function POST(request) {
     const start = parseTime(form.get("start"));
     const end = parseTime(form.get("end"));
     const label = safeName(form.get("label") || "clip");
-    const captionStyle = String(form.get("caption_style") || "capcut");
+    const captionStyle = String(form.get("caption_style") || "bold");
     const captionFont = String(form.get("caption_font") || "");
     const captionFontSize = Number(form.get("caption_font_size") || "");
     const captionPosition = String(form.get("caption_position") || "bottom");
