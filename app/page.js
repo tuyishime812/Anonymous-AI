@@ -310,6 +310,34 @@ export default function Home() {
       .sort((a, b) => a.start - b.start);
   }
 
+  function formatSrtTime(total) {
+    const s = Math.max(0, Number(total) || 0);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = Math.floor(s % 60);
+    const ms = Math.round((s - Math.floor(s)) * 1000);
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
+  }
+
+  function downloadSrt() {
+    const active = getActiveCaptions();
+    if (active.length === 0) {
+      setError("No valid captions to export. Add captions first.");
+      return;
+    }
+    const srt = active.map((c, i) => `${i + 1}\n${formatSrtTime(c.start)} --> ${formatSrtTime(c.end)}\n${c.text}\n`).join("\n");
+    const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "captions.srt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("SRT exported");
+  }
+
   async function autoGenerateCaptions() {
     if (transcribing || busy) return;
     if (!file) {
@@ -358,20 +386,26 @@ export default function Home() {
     if (ffmpegLoadingRef.current) return ffmpegLoadingRef.current;
 
     ffmpegLoadingRef.current = (async () => {
-      setProgress("Loading video engine...");
-      // Load from CDN at runtime to avoid Next.js bundling/chunk-load timeouts for this large ESM dep.
-      const { FFmpeg } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js");
-      const { toBlobURL } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/util@0.12.1/dist/esm/index.js");
-      const ffmpeg = new FFmpeg();
-      ffmpeg.on("log", () => {});
-      const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
-      await ffmpeg.load({
-        coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
-        wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
-      });
-      ffmpegRef.current = ffmpeg;
-      ffmpegLoadingRef.current = null;
-      return ffmpeg;
+      setProgress("Loading video engine (first time may take a moment)...");
+      try {
+        // Load from CDN at runtime to avoid Next.js bundling/chunk-load timeouts for this large ESM dep.
+        const { FFmpeg } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/esm/index.js");
+        const { toBlobURL } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/util@0.12.1/dist/esm/index.js");
+        const ffmpeg = new FFmpeg();
+        ffmpeg.on("log", () => {});
+        const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+        await ffmpeg.load({
+          coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
+          wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
+        });
+        ffmpegRef.current = ffmpeg;
+        ffmpegLoadingRef.current = null;
+        return ffmpeg;
+      } catch (err) {
+        ffmpegLoadingRef.current = null;
+        const msg = err?.message || String(err);
+        throw new Error(`Could not load the local video engine. Check your internet connection and try again. (${msg.slice(0, 200)})`);
+      }
     })();
 
     try {
@@ -392,43 +426,45 @@ export default function Home() {
     await ffmpeg.writeFile(inputName, await fetchFile(file));
 
     const out = [];
-    for (let i = 0; i < prepared.length; i++) {
-      const p = prepared[i];
-      setProgress(`Cutting clip ${i + 1} of ${prepared.length}...`);
-      const outName = `out-${i + 1}.mp4`;
-      const args = ["-y", "-ss", String(p.start), "-i", inputName, "-t", String(p.end - p.start)];
-      if (format === "vertical") {
-        // vertical crop requires re-encoding
-        args.push(
-          "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
-          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
-          "-c:a", "aac", "-b:a", "128k",
-          "-movflags", "+faststart",
-          outName
-        );
-      } else {
-        // fast mode: stream copy (no re-encode)
-        args.push("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outName);
+    try {
+      for (let i = 0; i < prepared.length; i++) {
+        const p = prepared[i];
+        setProgress(`Cutting clip ${i + 1} of ${prepared.length}...`);
+        const outName = `out-${i + 1}.mp4`;
+        const args = ["-y", "-ss", String(p.start), "-i", inputName, "-t", String(p.end - p.start)];
+        if (format === "vertical") {
+          // vertical crop requires re-encoding
+          args.push(
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            outName
+          );
+        } else {
+          // fast mode: stream copy (no re-encode)
+          args.push("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outName);
+        }
+
+        await ffmpeg.exec(args);
+        const data = await ffmpeg.readFile(outName);
+        const blob = new Blob([data.buffer || data], { type: "video/mp4" });
+        const url = URL.createObjectURL(blob);
+        out.push({
+          id: i + 1,
+          name: `${safeLabel(p.label)}.mp4`,
+          label: p.label,
+          startLabel: p.startLabel,
+          endLabel: p.endLabel,
+          durationLabel: p.durationLabel,
+          url,
+        });
+        setResults([...out]);
+        try { await ffmpeg.deleteFile(outName); } catch {}
       }
-
-      await ffmpeg.exec(args);
-      const data = await ffmpeg.readFile(outName);
-      const blob = new Blob([data.buffer || data], { type: "video/mp4" });
-      const url = URL.createObjectURL(blob);
-      out.push({
-        id: i + 1,
-        name: `${safeLabel(p.label)}.mp4`,
-        label: p.label,
-        startLabel: p.startLabel,
-        endLabel: p.endLabel,
-        durationLabel: p.durationLabel,
-        url,
-      });
-      setResults([...out]);
-      try { await ffmpeg.deleteFile(outName); } catch {}
+    } finally {
+      try { await ffmpeg.deleteFile(inputName); } catch {}
     }
-
-    try { await ffmpeg.deleteFile(inputName); } catch {}
     return out;
   }
 
@@ -547,14 +583,32 @@ export default function Home() {
     setBusy(true);
     try {
       let out;
+      let captionWarning = "";
       // Browser ffmpeg.wasm can't reliably burn styled captions (no libass). Use server when captions are on.
       if (activeCaptions.length > 0) {
-        out = await cutServerClips(prepared);
+        try {
+          out = await cutServerClips(prepared);
+        } catch (serverErr) {
+          const msg = serverErr?.message || String(serverErr);
+          // If server-side caption burn is unavailable (e.g. ffmpeg missing on host), fall back to local cut.
+          setProgress("Server caption render unavailable. Falling back to local cut...");
+          try {
+            out = await cutLocalClips(prepared);
+            captionWarning = `Clips were cut, but captions were not burned in on this host (${msg.slice(0, 180)}). Export the SRT and use a local/dev run for burned-in styled captions.`;
+          } catch {
+            throw serverErr;
+          }
+        }
       } else {
         out = await cutLocalClips(prepared);
       }
       setProgress("");
-      showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
+      if (captionWarning) {
+        setError(captionWarning);
+        showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"} (captions not burned in)`);
+      } else {
+        showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
+      }
     } catch (err) {
       console.error(err);
       const msg = err?.message || "Failed to cut clips.";
@@ -788,9 +842,10 @@ export default function Home() {
               </div>
               <div className="auto-clips-controls">
                 <button type="button" className="go small" onClick={autoGenerateCaptions} disabled={busy || transcribing || !file}>
-                  {transcribing ? "Generating..." : "Auto-generate captions"}
+                  {transcribing ? "Generating..." : "Auto-generate captions (AI)"}
                 </button>
                 <button type="button" className="sec small" onClick={() => srtInputRef.current?.click()} disabled={busy || transcribing}>Import SRT</button>
+                <button type="button" className="sec small" onClick={downloadSrt} disabled={busy || transcribing}>Export SRT</button>
                 <button type="button" className="sec small" onClick={addCaption} disabled={busy || transcribing}>+ Add caption</button>
                 <button type="button" className="sec small" onClick={clearCaptions} disabled={busy || transcribing}>Clear</button>
                 <input ref={srtInputRef} type="file" accept=".srt,text/plain" className="hidden" onChange={onImportSrt} />
@@ -838,7 +893,7 @@ export default function Home() {
             </div>
 
             <p className="hint" style={{ marginTop: 10, marginBottom: 12 }}>
-              Tip: for local English videos, click <strong>Auto-generate captions</strong> to pull the spoken words as subtitles, then edit timing/text. Use the preview to set exact times.
+              Tip: AI is used only for caption generation. Cutting and styling are handled by the system (ffmpeg). For local English videos, click <strong>Auto-generate captions (AI)</strong>, then adjust timing/text and style as needed.
             </p>
 
             <div className="caption-list">
