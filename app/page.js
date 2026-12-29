@@ -416,6 +416,247 @@ export default function Home() {
     }
   }
 
+  function getCanvasCaptionStyle() {
+    const presets = {
+      bold:     { color: "#FFFFFF", stroke: "#000000", strokeWidth: 4, fontWeight: "800", fontStyle: "normal", bg: null },
+      capcut:   { color: "#FFFFFF", stroke: "#000000", strokeWidth: 4, fontWeight: "800", fontStyle: "normal", bg: null },
+      clean:    { color: "#FFFFFF", stroke: "#000000", strokeWidth: 2, fontWeight: "500", fontStyle: "normal", bg: null },
+      yellow:   { color: "#FFFF00", stroke: "#000000", strokeWidth: 4, fontWeight: "800", fontStyle: "normal", bg: null },
+      boxed:    { color: "#FFFFFF", stroke: "#000000", strokeWidth: 2, fontWeight: "800", fontStyle: "normal", bg: "rgba(0,0,0,0.78)" },
+      neon:     { color: "#66FFCC", stroke: "#222222", strokeWidth: 3, fontWeight: "800", fontStyle: "normal", bg: null },
+      impact:   { color: "#FFFFFF", stroke: "#000000", strokeWidth: 5, fontWeight: "900", fontStyle: "normal", bg: null },
+      subtitle: { color: "#FFFFFF", stroke: "#000000", strokeWidth: 2, fontWeight: "500", fontStyle: "normal", bg: "rgba(0,0,0,0.45)" },
+    };
+    const p = presets[captionStyle] || presets.bold;
+    const allowedFonts = new Set(["Arial", "Impact", "Verdana", "Georgia", "Trebuchet MS", "Tahoma"]);
+    const fontName = allowedFonts.has(captionFont) ? captionFont : "Arial";
+    const size = Math.max(24, Math.min(96, parseInt(captionFontSize, 10) || 52));
+    return { ...p, fontName, fontSize: size, position: captionPosition || "bottom" };
+  }
+
+  function wrapCaptionLines(ctx, text, maxWidth) {
+    const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [""];
+    const lines = [];
+    let line = "";
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        lines.push(line);
+        line = w;
+      } else {
+        line = test;
+      }
+    }
+    if (line) lines.push(line);
+    return lines.slice(0, 4);
+  }
+
+  async function cutLocalClipsWithCaptions(prepared, activeCaptions) {
+    if (!file || !videoUrl) throw new Error("Load a local video file first.");
+    const out = [];
+    const style = getCanvasCaptionStyle();
+
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      setProgress(`Rendering clip ${i + 1} of ${prepared.length} with captions...`);
+      const blob = await renderClipWithCaptions({
+        srcUrl: videoUrl,
+        start: p.start,
+        end: p.end,
+        format,
+        captions: activeCaptions,
+        style,
+      });
+      const ext = (blob.type || "").includes("mp4") ? "mp4" : "webm";
+      const url = URL.createObjectURL(blob);
+      out.push({
+        id: i + 1,
+        name: `${safeLabel(p.label)}.${ext}`,
+        label: p.label,
+        startLabel: p.startLabel,
+        endLabel: p.endLabel,
+        durationLabel: p.durationLabel,
+        url,
+      });
+      setResults([...out]);
+    }
+    return out;
+  }
+
+  function renderClipWithCaptions({ srcUrl, start, end, format: fmt, captions, style }) {
+    return new Promise((resolve, reject) => {
+      const video = document.createElement("video");
+      video.src = srcUrl;
+      video.muted = false;
+      video.playsInline = true;
+      video.preload = "auto";
+
+      const cleanup = () => {
+        try { video.pause(); } catch {}
+        video.removeAttribute("src");
+        video.load();
+      };
+
+      video.onerror = () => { cleanup(); reject(new Error("Could not load the video for caption rendering.")); };
+
+      video.onloadedmetadata = async () => {
+        try {
+          const duration = Math.max(0.1, end - start);
+          const srcW = video.videoWidth || 1280;
+          const srcH = video.videoHeight || 720;
+          let outW = srcW;
+          let outH = srcH;
+          let sx = 0, sy = 0, sw = srcW, sh = srcH;
+          if (fmt === "vertical") {
+            outW = 1080; outH = 1920;
+            const targetRatio = 9 / 16;
+            const srcRatio = srcW / srcH;
+            if (srcRatio > targetRatio) {
+              sh = srcH;
+              sw = Math.round(srcH * targetRatio);
+              sx = Math.round((srcW - sw) / 2);
+              sy = 0;
+            } else {
+              sw = srcW;
+              sh = Math.round(srcW / targetRatio);
+              sx = 0;
+              sy = Math.round((srcH - sh) / 2);
+            }
+          } else {
+            // keep original but cap very large sizes for stability
+            const maxW = 1920;
+            if (outW > maxW) {
+              const scale = maxW / outW;
+              outW = Math.round(outW * scale);
+              outH = Math.round(outH * scale);
+            }
+            // make even
+            outW = outW % 2 === 0 ? outW : outW + 1;
+            outH = outH % 2 === 0 ? outH : outH + 1;
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext("2d");
+
+          // Wait for seek
+          const seeked = () => new Promise((res) => {
+            const handler = () => { video.removeEventListener("seeked", handler); res(); };
+            video.addEventListener("seeked", handler);
+          });
+
+          video.currentTime = Math.min(start, Math.max(0, (video.duration || start) - 0.05));
+          await seeked();
+
+          const canvasStream = canvas.captureStream(30);
+          let audioTracks = [];
+          try {
+            const vs = video.captureStream ? video.captureStream() : null;
+            if (vs) audioTracks = vs.getAudioTracks();
+          } catch {}
+          const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
+
+          let mime = "video/webm;codecs=vp9,opus";
+          if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm;codecs=vp8,opus";
+          if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm";
+          if (!MediaRecorder.isTypeSupported(mime)) mime = "";
+
+          let recorder;
+          try {
+            recorder = mime ? new MediaRecorder(combined, { mimeType: mime }) : new MediaRecorder(combined);
+          } catch (e) {
+            cleanup();
+            reject(new Error("This browser cannot record video here. Try Chrome/Edge, or turn captions off for a fast local cut."));
+            return;
+          }
+
+          const chunks = [];
+          recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+          recorder.onerror = () => { cleanup(); reject(new Error("Recording failed while rendering captions.")); };
+          recorder.onstop = () => {
+            cleanup();
+            const type = recorder.mimeType || "video/webm";
+            resolve(new Blob(chunks, { type }));
+          };
+
+          const drawFrame = () => {
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, outW, outH);
+            try { ctx.drawImage(video, sx, sy, sw, sh, 0, 0, outW, outH); } catch {}
+
+            const t = video.currentTime - start;
+            const active = captions.find((c) => (video.currentTime >= c.start && video.currentTime <= c.end));
+            if (active && active.text) {
+              const fontSize = Math.round((style.fontSize / 1080) * outW * (fmt === "vertical" ? 1 : 1.15));
+              const pad = Math.round(fontSize * 0.35);
+              ctx.font = `${style.fontStyle} ${style.fontWeight} ${fontSize}px ${style.fontName}, Arial, sans-serif`;
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              const maxWidth = outW * 0.86;
+              const lines = wrapCaptionLines(ctx, active.text, maxWidth);
+              const lineH = Math.round(fontSize * 1.25);
+              const blockH = lines.length * lineH;
+              let baseY;
+              if (style.position === "top") baseY = outH * 0.14;
+              else if (style.position === "middle") baseY = outH * 0.5;
+              else baseY = outH - (outH * (fmt === "vertical" ? 0.16 : 0.12));
+              const startY = baseY - (blockH / 2) + (lineH / 2);
+
+              lines.forEach((line, li) => {
+                const y = startY + li * lineH;
+                const tw = ctx.measureText(line).width;
+                if (style.bg) {
+                  ctx.fillStyle = style.bg;
+                  const bx = (outW - tw) / 2 - pad;
+                  const by = y - lineH / 2 - pad * 0.2;
+                  ctx.fillRect(bx, by, tw + pad * 2, lineH);
+                }
+                ctx.lineJoin = "round";
+                ctx.miterLimit = 2;
+                ctx.strokeStyle = style.stroke;
+                ctx.lineWidth = Math.max(2, style.strokeWidth * (fontSize / 52));
+                ctx.strokeText(line, outW / 2, y);
+                ctx.fillStyle = style.color;
+                ctx.fillText(line, outW / 2, y);
+              });
+            }
+          };
+
+          let raf = 0;
+          const tick = () => {
+            drawFrame();
+            if (video.paused || video.ended || video.currentTime >= end - 0.03) {
+              try { recorder.stop(); } catch {}
+              return;
+            }
+            raf = requestAnimationFrame(tick);
+          };
+
+          recorder.start(200);
+          await video.play();
+          // Stop at clip end
+          const stopAtEnd = () => {
+            if (video.currentTime >= end - 0.03) {
+              video.pause();
+              drawFrame();
+              try { recorder.stop(); } catch {}
+              video.removeEventListener("timeupdate", stopAtEnd);
+              cancelAnimationFrame(raf);
+            }
+          };
+          video.addEventListener("timeupdate", stopAtEnd);
+          video.addEventListener("ended", () => { try { recorder.stop(); } catch {} }, { once: true });
+          raf = requestAnimationFrame(tick);
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
+      };
+    });
+  }
+
   async function cutLocalClips(prepared) {
     const ffmpeg = await ensureFfmpeg();
     const { fetchFile } = await import(/* webpackIgnore: true */ "https://unpkg.com/@ffmpeg/util@0.12.1/dist/esm/index.js");
@@ -583,32 +824,14 @@ export default function Home() {
     setBusy(true);
     try {
       let out;
-      let captionWarning = "";
-      // Browser ffmpeg.wasm can't reliably burn styled captions (no libass). Use server when captions are on.
       if (activeCaptions.length > 0) {
-        try {
-          out = await cutServerClips(prepared);
-        } catch (serverErr) {
-          const msg = serverErr?.message || String(serverErr);
-          // If server-side caption burn is unavailable (e.g. ffmpeg missing on host), fall back to local cut.
-          setProgress("Server caption render unavailable. Falling back to local cut...");
-          try {
-            out = await cutLocalClips(prepared);
-            captionWarning = `Clips were cut, but captions were not burned in on this host (${msg.slice(0, 180)}). Export the SRT and use a local/dev run for burned-in styled captions.`;
-          } catch {
-            throw serverErr;
-          }
-        }
+        // Render locally in the browser (canvas) so captions+styles work everywhere, including Vercel, with no server ffmpeg.
+        out = await cutLocalClipsWithCaptions(prepared, activeCaptions);
       } else {
         out = await cutLocalClips(prepared);
       }
       setProgress("");
-      if (captionWarning) {
-        setError(captionWarning);
-        showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"} (captions not burned in)`);
-      } else {
-        showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
-      }
+      showToast(`Made ${out.length} clip${out.length === 1 ? "" : "s"}`);
     } catch (err) {
       console.error(err);
       const msg = err?.message || "Failed to cut clips.";
@@ -688,7 +911,7 @@ export default function Home() {
               {file ? file.name : "Choose a video file"}
             </label>
             <input id="video-file" type="file" accept="video/*" className="hidden" onChange={onFileChange} />
-            <p className="hint">Local files only. Cutting runs on your system (browser ffmpeg). If captions are enabled, the clip is rendered locally on the server so captions can be burned in cleanly.</p>
+            <p className="hint">Local files only. Cutting runs on your system in the browser. Captions and CapCut-style fonts are burned in locally during export.</p>
 
             {videoUrl && (
               <div className="preview-wrap">
@@ -926,7 +1149,7 @@ export default function Home() {
             </div>
 
             {captionsEnabled && (
-              <p className="hint">When captions are on, local clips are rendered on the server (so the captions can be burned in). This may take a bit longer for large files.</p>
+              <p className="hint">Captions are burned in locally in your browser with your selected style and font. Rendering happens in real time for accurate timing.</p>
             )}
           </div>
         </section>
